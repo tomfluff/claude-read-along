@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Needs Claude Code 2.1.339 or later (it was 2.1.287): read-along now uses
+  what that version draws and hears (text weight, values kept with the
+  conversation, keys at the prompt, the session's state, a scrolling pane).
 - Tables are highlighted again beside a docked pane. Since Claude Code
   2.1.339 a message is drawn in the conversation's column alone (66 cells
   with the file tree open), so most tables were too wide and the row being

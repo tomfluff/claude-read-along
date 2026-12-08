@@ -6,7 +6,7 @@
 </picture>
 
 [![Tests: passing or failing, on Linux and macOS](https://github.com/tomfluff/claude-read-along/actions/workflows/tests.yml/badge.svg)](https://github.com/tomfluff/claude-read-along/actions/workflows/tests.yml)
-![Needs Claude Code 2.1.287 or later](https://img.shields.io/badge/Claude_Code-2.1.287%2B-D97757)
+![Needs Claude Code 2.1.339 or later](https://img.shields.io/badge/Claude_Code-2.1.339%2B-D97757)
 ![Runs on WSL, Linux and macOS](https://img.shields.io/badge/runs_on-WSL_%C2%B7_Linux_%C2%B7_macOS-4C7A9E)
 ![Voices run locally; nothing is sent anywhere](https://img.shields.io/badge/voices-local_%26_private-2E7D32)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
@@ -59,7 +59,7 @@ plays them in place, with their text.
 
 ## What you need
 
-- **Claude Code 2.1.287 or later, in the terminal.** Read-along is a mod, a
+- **Claude Code 2.1.339 or later, in the terminal.** Read-along is a mod, a
   plugin that draws in Claude Code's interface. Mods are on by default from
   that version. They also draw in the JetBrains plugin and the desktop app's
   Code tab, but not in the desktop app's WSL sessions.
