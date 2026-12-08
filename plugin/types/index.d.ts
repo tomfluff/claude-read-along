@@ -37,6 +37,8 @@ export type ReadAlongSettings = {
   readThinking: boolean
   /** Ask Claude Haiku how to say a message's numbers and symbols before reading it. */
   rewriteForSpeech: boolean
+  /** Say aloud when a permission prompt opens. */
+  sayWaiting: boolean
 }
 
 /** Which message is being read, and the sentence heard now. */

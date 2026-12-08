@@ -178,10 +178,12 @@ repository and run `claude plugin validate .` in it.
   speed, plus buttons to read the last reply and open the settings. While
   reading it shows progress, pause, stop, back, forward and speed. Its buttons
   have hotkeys: `p` pause, `s` stop, `b` back, `n` next, `r` read the last
-  reply, `o` settings.
+  reply, `o` settings. From anywhere in the terminal, while something is
+  read: `ctrl+x p` pauses and resumes, `ctrl+x s` stops.
 - **`/read-along`** opens the settings: a voice per language, speed, volume,
-  auto-read and the player's place. Changes last for the session; **save as
-  defaults** keeps them.
+  auto-read and the player's place. Changes last for the conversation (a
+  resume or a compaction keeps them); **save as defaults** keeps them for new
+  ones.
 
 | Command | |
 |---|---|
@@ -214,6 +216,7 @@ All in `/config` under read-along.
 | Auto-read my messages | off | |
 | Read thinking updates | off | With auto-read `all`, also read Claude's thinking. Turn it on where your Claude Code shows thinking as updates in the transcript; Claude Code doesn't tell read-along whether it's shown. |
 | Say numbers and symbols as words | off | Optional: asks Claude Haiku how to say a message's numbers and symbols before reading it. See [below](#numbers-and-symbols-as-words). |
+| Say when Claude waits for your permission | off | Says "Claude is waiting for your permission" when a permission prompt opens, after anything being read. Leave it off if another mod already alerts you. |
 | Read code blocks | off | Off says "code block" instead. |
 | Highlight | `reverse` | Swaps text and background colours, which works on any theme. Or a colour: `yellow`, `#f1fa8c/#282a36` (background/text). |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
@@ -288,15 +291,13 @@ once to Claude Haiku through your Claude Code session.
   `/read-along restart`.
 - **Crackling on WSL?** The service already uses a 300 ms audio buffer there,
   which WSLg needs. Check that nothing else is holding the audio device.
-- **No player above the prompt?** The band above the prompt is shared: mods
-  draw it in turn, in the order of `enabledPlugins` in
-  `~/.claude/settings.json`, and a mod that draws its own line there without
-  passing the band on hides the mods after it. Read-along notices this, says
-  so once, and shows the player on the line under the prompt meanwhile;
-  `/read-along doctor` reports it too. To get the band back, move
-  `"read-along@claude-read-along": true` above that mod in `enabledPlugins`
-  and run `/reload-plugins`, or set `player` to `hint` to keep it under the
-  prompt.
+- **No player above the prompt?** The band above the prompt has a row for
+  each mod, but a mod can draw over every mod's row. Read-along notices this,
+  says so once, and shows the player on the line under the prompt meanwhile;
+  `/read-along doctor` reports it too. To get the band back, turn that mod
+  off, or move `"read-along@claude-read-along": true` above it in
+  `enabledPlugins` in `~/.claude/settings.json` and run `/reload-plugins`, or
+  set `player` to `hint` to keep it under the prompt.
 - **No buttons in the phone or desktop app (Remote Control)?** Neither shows
   read-along's buttons when it follows a terminal session over Remote Control
   ([#6](https://github.com/tomfluff/claude-read-along/issues/6)); the desktop

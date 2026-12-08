@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Tables are highlighted again beside a docked pane. Since Claude Code
+  2.1.339 a message is drawn in the conversation's column alone (66 cells
+  with the file tree open), so most tables were too wide and the row being
+  read fell back to bold. Read-along now fits a table to the column as
+  Claude Code does, wrapping each cell's text inside its column, and the row
+  being read keeps its background on every line.
+- This session's choices last with the conversation: a resume, a rewind or a
+  compaction keeps them. Only what you changed is kept, so defaults you save
+  later still apply to the rest.
+- `ctrl+x p` pauses and resumes and `ctrl+x s` stops from anywhere in the
+  terminal while something is read, not only in the focused player.
+- Say when Claude waits for your permission, optional and off by default:
+  "Claude is waiting for your permission" is said when a permission prompt
+  opens, after anything being read.
+- The settings scroll between the read's state and the buttons, which stay
+  put.
+- The band above the prompt is a row per mod now, so the player no longer
+  wraps other mods' rows; the check for a mod that hides it, and what it
+  says, follow.
+- The service's scripts moved from `bin/` to `service/`: a plugin's `bin/`
+  is put on the PATH, and claude.ai refuses plugins that have one. A service
+  still running from the old folder is replaced at the next read.
+
 - Pocket TTS, optional: Kyutai's model adds 27 voices and voices of your own,
   cloned from a short recording. `/read-along setup` offers it, or
   `setup.py pocket` installs it (about 1.3 GB, CPU), or points at an existing

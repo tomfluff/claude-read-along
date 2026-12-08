@@ -67,6 +67,12 @@
       "description": "Before a message is read, Claude Haiku (through your Claude Code session) lists how to say its numbers, versions, symbols and abbreviations, and the voice says those. The text on screen doesn't change. Off by default: it sends each message read to Claude once, and uses a little of your Claude usage.",
       "default": false
     },
+    "sayWaiting": {
+      "type": "boolean",
+      "title": "Say when Claude waits for your permission",
+      "description": "Says \"Claude is waiting for your permission\" when a permission prompt opens, after anything being read. Off by default; leave it off if another mod already alerts you.",
+      "default": false
+    },
     "readCode": {
       "type": "boolean",
       "title": "Read code blocks",

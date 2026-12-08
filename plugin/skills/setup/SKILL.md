@@ -98,11 +98,12 @@ they run the command themselves (`! <command>` at the prompt).
    (it says which voice failed and why).
 4. After the next reply, ask them to run `/read-along doctor` in the session
    and read its last line, "Player above the prompt". If it says hidden,
-   another mod listed before read-along in `enabledPlugins`
-   (`~/.claude/settings.json`) draws the band without passing it on. Explain
-   that, and offer two fixes: move the `"read-along@claude-read-along": true`
-   line above that mod (only with their okay, changing nothing else in the
-   file, then `/reload-plugins`), or set `player` to `hint` in `/read-along`.
+   another mod draws over every mod's row in the band above the prompt.
+   Explain that, and offer the fixes: turn that mod off, move the
+   `"read-along@claude-read-along": true` line above it in `enabledPlugins`
+   (`~/.claude/settings.json`; only with their okay, changing nothing else in
+   the file, then `/reload-plugins`), or set `player` to `hint` in
+   `/read-along`.
 
 ## 4. Choosing voices
 

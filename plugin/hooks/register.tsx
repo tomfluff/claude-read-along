@@ -106,6 +106,7 @@ const defaults = (): ReadAlongSettings => ({
   autoReadMine: bool('autoReadMine', false),
   readThinking: bool('readThinking', false),
   rewriteForSpeech: bool('rewriteForSpeech', false),
+  sayWaiting: bool('sayWaiting', false),
 })
 /** The message buttons' form on a surface. The phone has no pointer to hover with, so it shows them. */
 const buttons = (surface: RenderSurface = 'terminal') => {
@@ -185,6 +186,9 @@ async function checkBand($: $) {
     )
   }
 }
+
+/** Whether the session was waiting on a permission prompt when last told (sayWaiting). */
+let wasAsking = false
 
 let socketPath = ''
 let isEnsured = false
@@ -469,6 +473,7 @@ async function saveDefaults($: $) {
     ['autoReadMine', s.autoReadMine],
     ['readThinking', s.readThinking],
     ['rewriteForSpeech', s.rewriteForSpeech],
+    ['sayWaiting', s.sayWaiting],
   ]
   const refused: string[] = []
   for (const [field, value] of fields) {
@@ -1296,6 +1301,8 @@ const HELP = [
   '/read-along doctor          what works on this machine, and what to install',
   '/read-along setup           ask Claude to install the voices',
   '/read-along restart         restart the speech service',
+  '',
+  'While something is read: ctrl+x p pauses and resumes, ctrl+x s stops.',
 ].join('\n')
 
 export const register: Register = (on, options) => {
@@ -1469,6 +1476,26 @@ export const register: Register = (on, options) => {
 
   // ------------------------------------------------------------ drawing
 
+  // Keys that work anywhere in the terminal, not only in the focused band:
+  // ctrl+x p pauses or resumes, ctrl+x s stops. They're taken only while
+  // something is read. A key waits on this hook (50 ms at most), so the
+  // service is told after the key is taken, not before.
+  on('ui.key', { key: ['ctrl+x p', 'ctrl+x s'] }, async ($, e, next) => {
+    if ((await read($, now)) === null) return next(e)
+    void control($, e.key === 'ctrl+x p' ? 'toggle' : 'stop')
+    return {}
+  })
+
+  // With sayWaiting on, a permission prompt is said aloud, once each time one
+  // opens, after anything being read. Off by default: another mod may alert
+  // for it already.
+  on('session.state', async ($, e, next) => {
+    const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
+    if (isAsking && !wasAsking && (await settings($)).sayWaiting) void speak($, 'Claude is waiting for your permission.', 'notice:waiting', 'notice', 'queue')
+    wasAsking = isAsking
+    return next(e)
+  })
+
   on('session.attach', async ($, e, next) => {
     attached.add(`${e.clientId} (${e.surface})`)
     return next(e)
@@ -1633,6 +1660,12 @@ async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): P
         <Text dimColor>
           Optional, off by default. When on, each message is sent once to Claude Haiku through this session before it is read, to learn how to say its numbers, versions and symbols. That uses a little of your Claude usage and adds a second or two before reading starts. Speech itself is still made on this machine.
         </Text>
+        <Box columnGap={1}>
+          <Text weight="bold">Say when Claude waits for your permission</Text>
+          {(['off', 'on'] as const).map(v => (
+            <Button key={`waiting-${v}`} label={v} variant={pick(s.sayWaiting === (v === 'on'))} onPress={() => setSettings($, { sayWaiting: v === 'on' })} />
+          ))}
+        </Box>
         <Box columnGap={1}>
           <Text weight="bold">Player</Text>
           {['band', 'hint', 'message', 'band+message'].map(v => (

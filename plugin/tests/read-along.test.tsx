@@ -500,9 +500,34 @@ test('this session\'s choices last with the conversation, only what changed', as
 })
 
 test('choices brought back from the transcript keep only known settings of the right type', async () => {
-  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false }
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false }
   expect(knownChoices({ speed: 1.5, volume: 'loud', voices: { main: 'kokoro:af_heart' }, evil: true }, base)).toEqual({ speed: 1.5, voices: { main: 'kokoro:af_heart' } })
   expect(knownChoices({ voices: { main: 3 } }, base)).toEqual({})
   expect(knownChoices(null, base)).toEqual({})
   expect(knownChoices('x', base)).toEqual({})
 })
+
+for (const sayWaiting of [true, false]) {
+  test(`a permission prompt is said aloud once it opens, only with sayWaiting (${sayWaiting ? 'on' : 'off'})`, { options: { sayWaiting } }, async ($, on) => {
+    mock.clock(on)
+    mock.env(on, { USER: 'tester' })
+    const said: string[] = []
+    on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    on('http.fetch', async ($, e) => {
+      if (e.url.endsWith('/speak')) said.push((JSON.parse(String(e.init?.body)) as { text: string }).text)
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }
+    })
+    on('session.start', async ($, e) => ({ cwd: e.cwd }))
+    on('session.state', async ($, e) => ({ status: e.status }))
+    on('command.register', async ($, e) => ({ value: { command: e.name } }))
+    on('ui.status', async () => ({ value: undefined }))
+    await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+    await $.session.state({ status: 'busy' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' }) // the same wait, told again
+    await $.session.state({ status: 'busy' })
+    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    expect(said).toEqual(sayWaiting ? ['Claude is waiting for your permission.', 'Claude is waiting for your permission.'] : [])
+  })
+}
