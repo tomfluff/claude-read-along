@@ -65,7 +65,8 @@ declare module 'claude-code' {
   interface PluginState {
     'read-along': {
       now: ReadAlongStatus | null
-      prefs: ReadAlongSettings | null
+      /** This session's choices, only those changed from the defaults. */
+      prefs: Partial<ReadAlongSettings> | null
       cursor: ReadAlongCursor | null
       info: ReadAlongInfo | null
       /** The voice group whose full list the settings pane shows. */

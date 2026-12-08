@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { factoryDefaults, fitColumns, formatVoices, highlightProps, inlineRuns, layoutTable, markSentence, messageKey, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
+import { factoryDefaults, fitColumns, formatVoices, knownChoices, highlightProps, inlineRuns, layoutTable, markSentence, messageKey, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -363,7 +363,8 @@ test("the plugin's own defaults come from its manifest's userConfig", async () =
   expect(factoryDefaults('{}')).toEqual([])
 })
 
-const paneSetup = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => {
+const paneSetup = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => JSON.stringify(await (await paneMount($, on)).drawn())
+const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => {
   mock.env(on, { USER: 'tester' })
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }))
@@ -371,8 +372,7 @@ const paneSetup = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
   on('ui.status', async () => ({ value: undefined }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Pane', props: { title: 'Read-along', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, requestId: 'read-along' })
-  return JSON.stringify(await ui.drawn())
+  return $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Pane', props: { title: 'Read-along', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, requestId: 'read-along' })
 }
 
 test('by default the settings show the main voice alone, the other languages a click away', async ($, on) => {
@@ -385,6 +385,9 @@ test('by default the settings show the main voice alone, the other languages a c
   expect(at('band+message')).toBeLessThan(at('▶ read last reply'))
   expect(at('■ stop')).toBeLessThan(at('save as defaults'))
   expect(at('save as defaults')).toBeLessThan(at('reset…'))
+  // The settings scroll between the read's state and the buttons that act, which stay put.
+  expect(drawn).toContain('"overflowY":"scroll"')
+  expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('band+message'))
 })
 
 test('saved voices for a language keep it shown in the settings', { options: { voices: 'main=auto; ja=kokoro:jf_alpha; he=win:Microsoft Hila Native' } }, async ($, on) => {
@@ -482,4 +485,24 @@ test('a cell wraps between words, keeps its styles, and breaks a word only when 
   expect(wrapRuns(inlineRuns('unbelievable', 0, 12, { start: 0, end: 0 }), 5).map(l => l.map(r => r.text).join(''))).toEqual(['unbel', 'ievab', 'le'])
   expect(wrapRuns(inlineRuns('日本語です', 0, 5, { start: 0, end: 0 }), 5).map(l => l.map(r => r.text).join(''))).toEqual(['日本', '語で', 'す'])
   expect(wrapRuns([], 4)).toEqual([[]])
+})
+
+test('this session\'s choices last with the conversation, only what changed', async ($, on) => {
+  const writes: { key: string; value: unknown; lasts?: string }[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push({ key: e.key, value: e.value, ...(e.lasts ? { lasts: e.lasts } : {}) })
+    return next(e)
+  })
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'mine-on' })
+  expect(writes).toEqual([{ key: 'prefs', value: { autoReadMine: true }, lasts: 'transcript' }])
+})
+
+test('choices brought back from the transcript keep only known settings of the right type', async () => {
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false }
+  expect(knownChoices({ speed: 1.5, volume: 'loud', voices: { main: 'kokoro:af_heart' }, evil: true }, base)).toEqual({ speed: 1.5, voices: { main: 'kokoro:af_heart' } })
+  expect(knownChoices({ voices: { main: 3 } }, base)).toEqual({})
+  expect(knownChoices(null, base)).toEqual({})
+  expect(knownChoices('x', base)).toEqual({})
 })

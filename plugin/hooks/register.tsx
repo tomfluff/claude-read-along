@@ -226,14 +226,31 @@ async function call<T = ReadAlongStatus>($: $, path: string, body?: unknown): Pr
   }
 }
 
+/**
+ * Of this session's choices, those still settings and of their default's type:
+ * they come back from the transcript on a resume, and anyone can edit that file.
+ */
+export function knownChoices(stored: unknown, base: ReadAlongSettings): Partial<ReadAlongSettings> {
+  if (!stored || typeof stored !== 'object') return {}
+  const isVoices = (v: unknown) => !!v && typeof v === 'object' && Object.values(v).every(x => typeof x === 'string')
+  return Object.fromEntries(
+    Object.entries(stored).filter(([k, v]) => k in base && typeof v === typeof base[k as keyof ReadAlongSettings] && (k !== 'voices' || isVoices(v))),
+  ) as Partial<ReadAlongSettings>
+}
+
 async function settings($: $): Promise<ReadAlongSettings> {
   const base = defaults()
-  const s: Partial<ReadAlongSettings> = (await read($, current)) ?? {}
+  const s = knownChoices(await read($, current), base)
   return { ...base, ...s, voices: { ...base.voices, ...(s.voices ?? {}) } }
 }
 
+/**
+ * Changes this session's choices: only what was changed is kept, over the
+ * defaults, and it lasts with the conversation, so a resume or a compaction
+ * keeps it.
+ */
 function setSettings($: $, change: Partial<ReadAlongSettings>) {
-  return update($, current, s => ({ ...defaults(), ...(s ?? {}), ...change }))
+  return update($, current, s => ({ ...(s ?? {}), ...change }), { lasts: 'transcript' })
 }
 
 /** What the machine offers (engines, ducking), fetched once a session. */
@@ -463,7 +480,7 @@ async function saveDefaults($: $) {
 
 /** This session's choices back to the saved defaults; a read in progress takes them at once. */
 async function resetSession($: $) {
-  await update($, current, () => null)
+  await update($, current, () => null, { lasts: 'transcript' })
   const s = await settings($)
   if (await read($, now)) await show($, await call($, '/set', { voices: s.voices, speed: s.speed, volume: s.volume / 100, duck: duckLevel(s.duckOthers) }))
   return 'This session is back to your saved defaults.'
@@ -1501,31 +1518,41 @@ export const register: Register = (on, options) => {
   })
 
   // /read-along with no arguments: the settings, one place for all of them.
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    saw(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
-    const s = await settings($)
-    const status = await read($, now)
-    const info = await read($, machine)
-    const open = await read($, browsing)
-    const all = (await read($, installed)) ?? []
-    const isAsking = await read($, confirmReset)
-    const lists = favourites()
-    const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
-    // Main, plus every group with a voice set; the rest are a click away.
-    const shown = [...new Set(['main', ...Object.keys(lists), ...Object.keys(s.voices)])].filter(g => g in GROUPS)
-    const others = Object.keys(GROUPS).filter(g => !shown.includes(g))
-    const toggle = async (group: string) => {
-      await loadVoices($)
-      await update($, browsing, b => (b === group ? null : group))
-    }
+  // An older Claude Code refuses `overflowY`; the .catch draws it without.
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => settingsPane($, e, true)).catch(($, e) => settingsPane($, e, false))
+}
 
-    return (
-      <Box flexDirection="column" rowGap={1}>
-        <Text dimColor>
-          {status ? `${status.state} · ${status.label ?? ''} · ${clock(status.position)} of ${clock(status.total)}` : 'Not reading.'}
-          {info?.auto ? `   auto voice here: ${voiceName(info.auto, true)}` : ''}
-        </Text>
+/**
+ * The settings pane: the read's state on top, the settings in the middle,
+ * which scroll (\`canScroll\`) where the pane is shorter, and the buttons that
+ * act at the bottom.
+ */
+async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): Promise<RenderElement> {
+  saw(e)
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const s = await settings($)
+  const status = await read($, now)
+  const info = await read($, machine)
+  const open = await read($, browsing)
+  const all = (await read($, installed)) ?? []
+  const isAsking = await read($, confirmReset)
+  const lists = favourites()
+  const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
+  // Main, plus every group with a voice set; the rest are a click away.
+  const shown = [...new Set(['main', ...Object.keys(lists), ...Object.keys(s.voices)])].filter(g => g in GROUPS)
+  const others = Object.keys(GROUPS).filter(g => !shown.includes(g))
+  const toggle = async (group: string) => {
+    await loadVoices($)
+    await update($, browsing, b => (b === group ? null : group))
+  }
+
+  return (
+    <Box flexDirection="column" rowGap={1}>
+      <Text dimColor>
+        {status ? `${status.state} · ${status.label ?? ''} · ${clock(status.position)} of ${clock(status.total)}` : 'Not reading.'}
+        {info?.auto ? `   auto voice here: ${voiceName(info.auto, true)}` : ''}
+      </Text>
+      <Box flexDirection="column" rowGap={1} {...(canScroll ? { overflowY: 'scroll' as const } : {})}>
         {shown.map(group => {
           const chosen = s.voices[group] ?? 'auto'
           const options = [...new Set(['auto', ...(lists[group] ?? []), chosen])]
@@ -1612,35 +1639,35 @@ export const register: Register = (on, options) => {
             <Button key={`player-${v}`} label={v} variant={pick(playerAt() === v)} onPress={() => $.config.set({ key: 'read-along.player', value: v })} />
           ))}
         </Box>
-        <Box columnGap={1}>
-          <Button key="read-last" label="▶ read last reply" onPress={() => readLast($)} />
-          <Button key="stop" label="■ stop" onPress={() => control($, 'stop')} />
-        </Box>
-        <Box columnGap={1}>
-          <Button key="save" variant="primary" label="save as defaults" onPress={async () => $.ui.toast(await saveDefaults($))} />
-          <Button key="reset" label="reset…" onPress={() => update($, confirmReset, () => true)} />
-        </Box>
-        {isAsking
-          ? [
-              <Box key="reset-ask" columnGap={1}>
-                <Text>Reset this session's choices to your saved defaults?</Text>
-                <Button
-                  key="reset-yes"
-                  variant="primary"
-                  label="yes, reset"
-                  onPress={async () => {
-                    await update($, confirmReset, () => false)
-                    $.ui.toast(await resetSession($))
-                  }}
-                />
-                <Button key="reset-no" label="cancel" onPress={() => update($, confirmReset, () => false)} />
-              </Box>,
-            ]
-          : []}
         <Text dimColor>
-          Choices here last for this session until you save them. Voice lists, the highlight, icons and the message buttons are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
+          Choices here last for this conversation, a resume included, until you save them. Voice lists, the highlight, icons and the message buttons are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
         </Text>
       </Box>
-    )
-  })
+      <Box columnGap={1}>
+        <Button key="read-last" label="▶ read last reply" onPress={() => readLast($)} />
+        <Button key="stop" label="■ stop" onPress={() => control($, 'stop')} />
+      </Box>
+      <Box columnGap={1}>
+        <Button key="save" variant="primary" label="save as defaults" onPress={async () => $.ui.toast(await saveDefaults($))} />
+        <Button key="reset" label="reset…" onPress={() => update($, confirmReset, () => true)} />
+      </Box>
+      {isAsking
+        ? [
+            <Box key="reset-ask" columnGap={1}>
+              <Text>Reset this session's choices to your saved defaults?</Text>
+              <Button
+                key="reset-yes"
+                variant="primary"
+                label="yes, reset"
+                onPress={async () => {
+                  await update($, confirmReset, () => false)
+                  $.ui.toast(await resetSession($))
+                }}
+              />
+              <Button key="reset-no" label="cancel" onPress={() => update($, confirmReset, () => false)} />
+            </Box>,
+          ]
+        : []}
+    </Box>
+  )
 }
