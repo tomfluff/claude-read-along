@@ -5,7 +5,7 @@ import type { ReadAlongCursor, ReadAlongInfo, ReadAlongSettings, ReadAlongStatus
 
 // Read-along: buttons on every message, a player while reading, auto-read,
 // and the sentence being read highlighted in its message.
-// The speech itself is bin/speakd.py, one local service per user that every
+// The speech itself is service/speakd.py, one local service per user that every
 // session shares (so only one voice talks at a time), reached over HTTP on a
 // Unix socket. A voice is `<engine>:<name>` (kokoro:af_heart, win:Microsoft
 // Aria, mac:Samantha, espeak:en-us, pocket:me) or `auto`, the best one installed.
@@ -197,7 +197,7 @@ async function sock($: $) {
   return socketPath
 }
 
-const speakd = ($: $) => `${$.plugin.root}/bin/speakd.py`
+const speakd = ($: $) => `${$.plugin.root}/service/speakd.py`
 
 async function ensure($: $) {
   if (isEnsured) return

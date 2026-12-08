@@ -23,14 +23,14 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s plugin/tests -v
       - name: Doctor
-        run: python -I plugin/bin/speakd.py --doctor
+        run: python -I plugin/service/speakd.py --doctor
       - name: Make speech with this machine's voice
         run: python -I plugin/tests/smoke.py
       - name: The voice auto picks per language (macOS)
         if: runner.os == 'macOS'
         run: |
           python -I -c "
-          import sys; sys.path.insert(0, 'plugin/bin')
+          import sys; sys.path.insert(0, 'plugin/service')
           from engines import Engines
           e = Engines()
           for g in ('main', 'ja', 'he', 'zh', 'ko'):

@@ -7,7 +7,7 @@ speech-length audio. CI runs it on Linux (eSpeak NG) and macOS (`say`).
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "service"))
 
 from engines import PLATFORM, RATE, Engines  # noqa: E402
 

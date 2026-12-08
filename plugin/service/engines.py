@@ -3,7 +3,7 @@
 Every engine turns one sentence into 16-bit mono PCM at RATE Hz. A voice is
 named `<engine>:<voice>`:
 
-    kokoro:af_heart              Kokoro, the neural voices bin/setup.py installs
+    kokoro:af_heart              Kokoro, the neural voices service/setup.py installs
     win:Microsoft Aria           the Windows (SAPI) voices, from WSL
     mac:Samantha                 the macOS voices (`say`)
     espeak:en-us                 eSpeak NG, robotic but everywhere on Linux
@@ -14,7 +14,7 @@ before engines were named still work: a bare Kokoro name (af_heart) is Kokoro,
 a bare name with a space in it (Microsoft Aria Native) is Windows.
 
 Only the standard library is needed here. Kokoro brings its own packages,
-which bin/setup.py installs into the data folder's own Python.
+which service/setup.py installs into the data folder's own Python.
 """
 
 from __future__ import annotations
@@ -267,7 +267,7 @@ def _japanese_dictionary():
 class Kokoro(Engine):
     """Kokoro-82M, through whichever is installed in this Python:
     `kokoro` (PyTorch, GPU when there is one) or `kokoro-onnx` (CPU, smaller;
-    bin/setup.py installs this one), with misaki's pronunciation rules.
+    service/setup.py installs this one), with misaki's pronunciation rules.
     Both read `[word](/IPA/)` as an exact pronunciation."""
 
     name = "kokoro"
@@ -696,8 +696,8 @@ class Pocket(Engine):
     file in the `pocketVoices` folder, a `.safetensors` voice state (made by
     `pocket-tts export-voice`, loads at once) or a recording (cloned on first
     use; needs Hugging Face access to kyutai/pocket-tts). Pocket TTS and
-    PyTorch stay in their own Python (`pocketPython`; bin/setup.py pocket
-    installs one in the data folder), run as a worker (bin/pocket_worker.py).
+    PyTorch stay in their own Python (`pocketPython`; service/setup.py pocket
+    installs one in the data folder), run as a worker (service/pocket_worker.py).
     It reads the main language when Pocket TTS has it (English, French,
     German, Italian, Portuguese, Spanish, Dutch), else English. About 3x
     faster than real time on 4 CPU threads; `auto` never picks it."""

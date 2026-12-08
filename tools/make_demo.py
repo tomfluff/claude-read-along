@@ -6,7 +6,7 @@ end. Run with the Python that has Kokoro:
 import json, os, subprocess, sys, wave
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO, "plugin", "bin"))
+sys.path.insert(0, os.path.join(REPO, "plugin", "service"))
 from engines import Engines, RATE  # noqa: E402
 
 SENTENCES = [

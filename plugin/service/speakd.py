@@ -16,7 +16,7 @@ own `speed` both blurred words and fell short of the asked-for rate.
     speakd.py --doctor     say what works on this machine and what to install
 
 Only the standard library is needed. The service runs in the Python that
-bin/setup.py made for Kokoro when there is one, else in the Python that
+service/setup.py made for Kokoro when there is one, else in the Python that
 started it.
 """
 
@@ -43,7 +43,9 @@ sys.path.insert(0, HERE)  # run with -I, which leaves the script's folder off th
 from engines import GROUP_LANGS, PLATFORM, RATE, Engines, data_dir, log, main_language, read_config, run_powershell, script_of  # noqa: E402
 
 # --ensure replaces a service started from an older copy of these files.
-VERSION = str(max(os.stat(os.path.join(HERE, f)).st_mtime_ns for f in ("speakd.py", "engines.py", "pocket_worker.py")))
+# Its folder too, so a service run from where an older copy of the plugin was
+# (another version's folder, or before bin/ became service/) is replaced.
+VERSION = HERE + ":" + str(max(os.stat(os.path.join(HERE, f)).st_mtime_ns for f in ("speakd.py", "engines.py", "pocket_worker.py")))
 DEFAULT_SOCKET = f"/tmp/read-along-{os.getuid()}.sock"
 SEC_PER_CHAR_1X = 0.068  # first guess, refined from real synthesis
 LEAD_IN = 0.3  # seconds of silence opening each run
@@ -200,7 +202,7 @@ def player_env() -> dict:
 
 class Ducker:
     """Lowers other Windows apps (Spotify, a browser) while a read plays, through
-    bin/duck.ps1, which sets each app's own volume in the Windows mixer. It
+    service/duck.ps1, which sets each app's own volume in the Windows mixer. It
     follows the player's state: down when a read plays, back DUCK_RELEASE
     seconds after it stops or pauses (no pumping between queued reads), and
     every few seconds while playing it lowers any app that started meanwhile.
@@ -668,7 +670,7 @@ def doctor() -> str:
         else:
             detail = why
             if name == "kokoro":
-                detail += ". Fix: ask Claude to set up read-along, or run bin/setup.py"
+                detail += ". Fix: ask Claude to set up read-along, or run service/setup.py"
             elif name == "espeak" and PLATFORM in INSTALL["espeak"]:
                 detail += f". Fix: {INSTALL['espeak'][PLATFORM]}"
         lines.append(f"  [{'x' if ok else ' '}] {e.label}: {detail}")

@@ -5,7 +5,7 @@ description: Set up or troubleshoot the read-along plugin's voices on this machi
 
 # Setting up read-along
 
-read-along speaks through a small local service (`bin/speakd.py`) that uses
+read-along speaks through a small local service (`service/speakd.py`) that uses
 whatever voices the machine has. It works with no setup when there is an
 audio player and at least one engine; Kokoro is optional and sounds much
 better; Pocket TTS is a further option. Everything runs locally: the only
@@ -14,14 +14,14 @@ checked against its SHA-256) and, with Pocket TTS, its model and built-in
 voices (from Hugging Face, on first use).
 
 The plugin's folder is the one that holds this skill, two levels up
-(`<plugin>/skills/setup/SKILL.md`). Its scripts are in `<plugin>/bin/`.
+(`<plugin>/skills/setup/SKILL.md`). Its scripts are in `<plugin>/service/`.
 
 ## 1. See what the machine has
 
 Run the doctor and read its report with the person:
 
 ```bash
-python3 -I <plugin>/bin/speakd.py --doctor
+python3 -I <plugin>/service/speakd.py --doctor
 ```
 
 It names the platform (wsl, linux, macos), the audio player, each engine with
@@ -44,8 +44,8 @@ they run the command themselves (`! <command>` at the prompt).
   about 1 GB on disk with the model, runs on the CPU at about 3x real time.
 
   ```bash
-  python3 -I <plugin>/bin/setup.py kokoro            # English and the Latin-script languages
-  python3 -I <plugin>/bin/setup.py kokoro --japanese # also Japanese
+  python3 -I <plugin>/service/setup.py kokoro            # English and the Latin-script languages
+  python3 -I <plugin>/service/setup.py kokoro --japanese # also Japanese
   ```
 
   It uses `uv` when installed (and offer to install uv first if it's missing
@@ -58,7 +58,7 @@ they run the command themselves (`! <command>` at the prompt).
   For an NVIDIA GPU, `--torch` installs PyTorch Kokoro instead (2 GB or
   more). Only suggest it if the person asks for GPU speed.
 - **Kokoro already installed elsewhere** (the person has a Python with
-  `kokoro` or `kokoro-onnx`): `python3 -I <plugin>/bin/setup.py use-python /path/to/python`.
+  `kokoro` or `kokoro-onnx`): `python3 -I <plugin>/service/setup.py use-python /path/to/python`.
 - **Better system voices.** macOS: System Settings → Accessibility → Spoken
   Content → System Voice → Manage Voices; the Enhanced and Premium voices are
   free downloads. Windows (from WSL): Settings → Time & language → Speech →
@@ -71,8 +71,8 @@ they run the command themselves (`! <command>` at the prompt).
   never picks it; the person chooses its voices.
 
   ```bash
-  python3 -I <plugin>/bin/setup.py pocket                          # installs it in the data folder
-  python3 -I <plugin>/bin/setup.py pocket --python /path/to/python # a Python that already has pocket_tts
+  python3 -I <plugin>/service/setup.py pocket                          # installs it in the data folder
+  python3 -I <plugin>/service/setup.py pocket --python /path/to/python # a Python that already has pocket_tts
   ```
 
   Setup tries a built-in voice and says whether cloning works. Run it in the
@@ -87,7 +87,7 @@ they run the command themselves (`! <command>` at the prompt).
   - Say plainly: clone only their own voice or one whose owner agreed.
     Kyutai's terms forbid cloning anyone without explicit consent.
 - **Text in Latin script isn't English** (a Spanish or French speaker):
-  `python3 -I <plugin>/bin/setup.py language es`.
+  `python3 -I <plugin>/service/setup.py language es`.
 
 ## 3. Check it
 

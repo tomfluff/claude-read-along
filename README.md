@@ -107,7 +107,7 @@ time on 4 CPU threads. `auto` never picks it, so you choose its voices
 yourself, in the settings or with `/read-along voice pocket:alba`.
 
 Install it with `/read-along setup` (Claude asks whether you want it), or
-yourself with `python3 <plugin folder>/bin/setup.py pocket`. It goes into a
+yourself with `python3 <plugin folder>/service/setup.py pocket`. It goes into a
 Python of its own in the data folder, with PyTorch for the CPU: about 1.3 GB
 with its English model.
 Its model and built-in voices download from Hugging Face the first time each
@@ -161,8 +161,8 @@ To get the voices, run `/read-along setup`. It puts a request in the
 prompt box; press Enter and Claude walks you through it with the mod's
 setup skill: Kokoro, and Pocket TTS if you want it too, asking before it
 installs anything. To do it yourself instead, run
-`python3 <plugin folder>/bin/setup.py kokoro` (add `--japanese` for
-Japanese), and optionally `python3 <plugin folder>/bin/setup.py pocket`.
+`python3 <plugin folder>/service/setup.py kokoro` (add `--japanese` for
+Japanese), and optionally `python3 <plugin folder>/service/setup.py pocket`.
 Both go into their own folder,
 `~/.local/share/claude-read-along` (on macOS,
 `~/Library/Application Support/claude-read-along`), and nowhere else.
@@ -244,7 +244,7 @@ main=kokoro:af_heart, kokoro:bf_emma, mac:Samantha; ja=kokoro:jf_alpha; he=mac:C
 ```
 
 If your Latin-script text isn't English, tell `auto` which language it is:
-`python3 <plugin folder>/bin/setup.py language es`.
+`python3 <plugin folder>/service/setup.py language es`.
 
 ### Numbers and symbols as words
 
@@ -321,11 +321,11 @@ flowchart LR
 ```
 
 `plugin/hooks/register.tsx` is the Claude Code side: the buttons, the highlight, the
-player and the commands. `plugin/bin/speakd.py` is the speech service, shared by
+player and the commands. `plugin/service/speakd.py` is the speech service, shared by
 every Claude Code session so only one voice talks at a time. It splits a
-message into sentences, makes each one with the engines in `plugin/bin/engines.py`,
+message into sentences, makes each one with the engines in `plugin/service/engines.py`,
 and plays them through ffplay or SoX, sped up without changing pitch.
-`plugin/bin/setup.py` installs Kokoro.
+`plugin/service/setup.py` installs Kokoro.
 
 ## Credits and licence
 

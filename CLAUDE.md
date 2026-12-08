@@ -9,15 +9,15 @@ is `plugin/`, so the README's media and these notes aren't installed.
 
 - `hooks/register.tsx`: the Claude Code side (drawing, commands, settings).
   `types/index.d.ts` declares its `$.state` values.
-- `bin/speakd.py`: the speech service (one per user, Unix socket, HTTP).
+- `service/speakd.py`: the speech service (one per user, Unix socket, HTTP).
   Standard library only, so it runs before anything is installed.
-- `bin/engines.py`: the voice engines and the platform. Standard library
+- `service/engines.py`: the voice engines and the platform. Standard library
   only; Kokoro's packages are imported lazily.
-- `bin/pocket_worker.py`: Pocket TTS (a voice of one's own), run in its own
+- `service/pocket_worker.py`: Pocket TTS (a voice of one's own), run in its own
   Python with PyTorch; engines.py talks to it in JSON lines.
-- `bin/setup.py`: installs Kokoro (kokoro-onnx by default) into the data
+- `service/setup.py`: installs Kokoro (kokoro-onnx by default) into the data
   folder, or registers an existing Python.
-- `bin/duck.ps1`: lowers other Windows apps' volume (WSL only).
+- `service/duck.ps1`: lowers other Windows apps' volume (WSL only).
 - `skills/setup/SKILL.md`: what Claude follows to set a machine up.
 
 ## Checks after a change
@@ -26,14 +26,17 @@ is `plugin/`, so the README's media and these notes aren't installed.
 claude plugin validate --strict .           # from the root: marketplace and plugin
 claude plugin test plugin                   # the mod's tests (plugin/tests/*.test.tsx)
 python3 -m unittest discover -s plugin/tests   # the service's tests
-python3 -I plugin/bin/speakd.py --doctor    # on this machine
+python3 -I plugin/service/speakd.py --doctor    # on this machine
 ```
 
 Type-check with the tsconfig from the header of the engine's types file
 (the plugin-authoring skill names it), including `hooks`, `types` and `tests`.
 
-The service replaces itself when `speakd.py` or `engines.py` change (it
-compares their mtimes), so `/reload-plugins` plus the next read is enough.
+The service replaces itself when `speakd.py` or `engines.py` change, or the
+plugin's folder does (it compares their mtimes and its folder), so
+`/reload-plugins` plus the next read is enough. The folder is `service/`, not
+`bin/`: a plugin's `bin/` is put on the PATH, and claude.ai refuses plugins
+that have one.
 
 ## Things learned the hard way
 

@@ -11,7 +11,7 @@ import wave
 from array import array
 from io import BytesIO
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "service"))
 
 import engines  # noqa: E402
 import speakd  # noqa: E402
