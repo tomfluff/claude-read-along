@@ -11,6 +11,18 @@
   read fell back to bold. Read-along now fits a table to the column as
   Claude Code does, wrapping each cell's text inside its column, and the row
   being read keeps its background on every line.
+- The line being read looks as Claude Code draws it: a heading keeps its
+  weight (an h1 also its italics and underline), a quote its dim bar and
+  italics, a task its checkbox, inline code and links their colours, a line
+  break stays a break, and a table's header is centred and regular. The
+  voice no longer says the `x` of a ticked task.
+- Highlight looks: `accent` and `soft` (your theme's colours), `marker`, the
+  gradients `sunset`, `ocean` and `aurora`, `underline` and `bold`, besides
+  `reverse` and colours of your own; hex colours joined by `>` make a
+  gradient of your own. Two new settings: mark the line being read with a
+  bar in the margin or a frame, and dim the rest of the message while it's
+  read. The settings pane has them all, over a sample drawn in the look
+  chosen.
 - This session's choices last with the conversation: a resume, a rewind or a
   compaction keeps them. Only what you changed is kept, so defaults you save
   later still apply to the rest.

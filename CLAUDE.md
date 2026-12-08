@@ -64,6 +64,17 @@ that have one.
   `$.model.complete` takes `timeoutMs`.
 - Over Remote Control, the Claude phone and desktop apps draw no mods
   (2.1.296): no buttons, toasts or status line. Typed commands work (#6).
+- The line being read is drawn by the mod to match Claude Code's Markdown,
+  read off its drawing in 2.1.339: inline code in the theme's `permission`,
+  links bright blue (SGR 94), an h1 bold, italic and underlined, other
+  headings bold, a quote `▎` dim with italic text, a table's header centred
+  and regular. Markdown's `dimColor` dims everything but tables, so a dimmed
+  table is drawn by the mod.
+- To see the real drawing, resume a hand-written transcript in tmux with
+  `--plugin-dir plugin`, a separate `USER` (its own service) and volume 0,
+  and `tmux capture-pane -e`. Claude Code draws 256 colours when `TMUX` is
+  set; run it with `env -u TMUX TERM=xterm-256color COLORTERM=truecolor`
+  to see gradients as they are.
 - GitHub READMEs play no video or audio from repository files: relative links,
   `<video>` tags, blob or raw URLs and an MP3 renamed to `.mp4` all failed
   (2026-10-11). The README uses a GIF; the web page plays the real files.

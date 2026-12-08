@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { factoryDefaults, fitColumns, formatVoices, knownChoices, highlightProps, inlineRuns, layoutTable, markSentence, messageKey, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
+import { factoryDefaults, fitColumns, formatVoices, gradientAt, HIGHLIGHTS, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, parseHighlight, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -103,11 +103,30 @@ test('voice names are short, with the engine when long', async () => {
   expect(voiceName('Microsoft Hila Native')).toBe('Hila')
 })
 
-test('the highlight is reverse video unless a colour is given', async () => {
-  expect(highlightProps('reverse')).toEqual({ inverse: true })
-  expect(highlightProps('')).toEqual({ inverse: true })
-  expect(highlightProps('yellow')).toEqual({ backgroundColor: 'yellow' })
-  expect(highlightProps('#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
+test('the highlight is reverse video unless a look or colours are given', async () => {
+  expect(parseHighlight('reverse')).toEqual({ inverse: true })
+  expect(parseHighlight('')).toEqual({ inverse: true })
+  expect(parseHighlight('yellow')).toEqual({ backgroundColor: 'yellow' })
+  expect(parseHighlight('#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
+  // A hex background alone gets the text colour that reads on it.
+  expect(parseHighlight('#ffe066')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  expect(parseHighlight('#202040')).toEqual({ backgroundColor: '#202040', color: '#ffffff' })
+  // Looks by name; theme colours follow the theme.
+  expect(parseHighlight('Accent')).toEqual({ backgroundColor: 'suggestion', color: 'inverseText' })
+  expect(parseHighlight('underline')).toEqual({ underline: true, color: 'suggestion' })
+  expect(parseHighlight('sunset')).toEqual({ gradient: ['#ff5f6d', '#ffc371'], color: '#1a1a1a' })
+  // A gradient of one's own, and one that names a colour no hex can mix: its first colour.
+  expect(parseHighlight('#000000>#ffffff>#000000/#ff0000')).toEqual({ gradient: ['#000000', '#ffffff', '#000000'], color: '#ff0000' })
+  expect(parseHighlight('red>blue')).toEqual({ backgroundColor: 'red' })
+  for (const name of Object.keys(HIGHLIGHTS)) expect(Object.keys(parseHighlight(name)).length).toBeGreaterThan(0)
+})
+
+test('a gradient mixes between its nearest stops', async () => {
+  expect(gradientAt(['#000000', '#ffffff'], 0)).toBe('#000000')
+  expect(gradientAt(['#000000', '#ffffff'], 1)).toBe('#ffffff')
+  expect(gradientAt(['#000000', '#ffffff'], 0.5)).toBe('#808080')
+  expect(gradientAt(['#000', '#f00', '#000'], 0.5)).toBe('#ff0000')
+  expect(gradientAt(['#000000', '#ffffff'], 7)).toBe('#ffffff')
 })
 
 test('auto-read reads a step\'s text when its block ends, before the tool call has streamed', { options: { autoReadReplies: 'all' } }, async ($, on) => {
@@ -227,7 +246,7 @@ for (const readThinking of [true, false]) {
   })
 }
 
-test('the line being read keeps bold, italics, links and strikethrough, in one colour', async () => {
+test("the line being read keeps bold, italics, links, code and strikethrough, as Claude Code's Markdown draws them", async () => {
   const raw = 'Use **bold** and _it_ with [a link](https://x.y) and `code`, ~~gone~~. Next one 🎉 here.'
   const read = { start: 0, end: raw.indexOf('Next') - 1 }
   const runs = inlineRuns(raw, 0, raw.length, read)
@@ -237,9 +256,9 @@ test('the line being read keeps bold, italics, links and strikethrough, in one c
   expect(styleOf('bold')).toEqual({ bold: true })
   expect(styleOf('it ')).toBeUndefined() // "it" is its own run
   expect(runs.find(r => r.text === 'it')?.style).toEqual({ italic: true })
-  expect(styleOf('a link')).toEqual({ underline: true })
+  expect(styleOf('a link')).toEqual({ link: true })
   expect(styleOf('gone')).toEqual({ strikethrough: true })
-  expect(styleOf('code')).toEqual({}) // inline code: backticks gone, no colour
+  expect(styleOf('code')).toEqual({ code: true }) // backticks gone, its colour kept
   // The highlight covers the first sentence only.
   expect(runs.filter(r => r.isRead).map(r => r.text).join('')).toBe('Use bold and it with a link and code, gone.')
   expect(runs.filter(r => !r.isRead).map(r => r.text).join('')).toBe(' Next one 🎉 here.')
@@ -258,6 +277,73 @@ test('a bare web address becomes its own link run, without trailing punctuation'
     ['https://x.y/z', 'https://x.y/z'],
   ])
   expect(runs.map(r => r.text).join('')).toBe('See https://sechayk.com/claude-read-along/. Then https://x.y/z too.')
+})
+
+test('a line break inside the lines read stays one, without the next line\'s indent or quote mark', async () => {
+  const raw = '> First half\n> second half.'
+  expect(inlineRuns(raw, 2, raw.length, { start: 2, end: raw.length }).map(r => r.text).join('')).toBe('First half\nsecond half.')
+})
+
+/** A reply mounted while `sentence` of it is heard, under the test's options. */
+const mountReading = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], reply: string, sentence: string, id: string, columns = 80) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USER: 'tester' })
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    const status = e.url.endsWith('/status') ? { state: 'playing', key: messageKey('a', reply), label: 'reply', text: sentence, sentence: 0, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
+  })
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3300)
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: reply, isFirstOfReply: true }, viewport: { columns, rows: 44, isFullscreen: true }, requestId: id })
+  return JSON.stringify(await ui.drawn())
+}
+
+test('a heading being read keeps its look: an h1 bold, italic and underlined', async ($, on) => {
+  const drawn = await mountReading($, on, '# Setting up\n\nKokoro runs here.', 'Setting up', 'h1')
+  expect(drawn).toContain('"weight":"bold","italic":true,"underline":true')
+  expect(drawn).toContain('"inverse":true')
+})
+
+test("a task's checkbox stays in the marker, and the highlight starts after it", async ($, on) => {
+  const drawn = await mountReading($, on, '- [x] Read a table.\n- [ ] Try Japanese.', 'Read a table.', 'task')
+  expect(drawn).toContain('"- [x] "')
+  expect(drawn).toContain('"inverse":true},"children":["Read a table."]')
+})
+
+test('a quote being read keeps its dim bar and italics', async ($, on) => {
+  const drawn = await mountReading($, on, 'Before.\n\n> Note: it takes longer.', 'Note: it takes longer.', 'quote')
+  expect(drawn).toContain('"▎ "')
+  expect(drawn).toContain('"italic":true')
+})
+
+test('looks: a gradient runs along the sentence, a bar marks the line, the rest dims', { options: { highlight: 'sunset', highlightMark: 'bar', dimRest: true } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'Intro line.\n\n- First item. Second sentence.\n- Third item.', 'First item.', 'look')
+  expect(drawn).toContain('"backgroundColor":"#ff5f6d"') // its first character
+  expect(drawn).toContain('"backgroundColor":"#ffc371"') // its last
+  expect(drawn).toContain('▌')
+  expect(drawn).toContain('"dimColor":true')
+})
+
+test("looks: with the rest dimmed, a table elsewhere in the message is drawn dim too (Claude Code's Markdown won't dim one)", { options: { dimRest: true } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'First. Second.\n\n| A | B |\n|---|---|\n| one | two |', 'First.', 'dimtable')
+  expect(drawn).toContain('"dimColor":true},"children":["┌')
+  expect(drawn).not.toContain('| one | two |')
+})
+
+test('looks: a box frames the line being read', { options: { highlight: 'marker', highlightMark: 'box' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'box1')
+  expect(drawn).toContain('"borderStyle":"round","borderColor":"#ffe066"')
+})
+
+test('looks: in a table, a box colours the rules around the row being read', { options: { highlight: 'marker', highlightMark: 'box' } }, async ($, on) => {
+  const table = '| A | B |\n|---|---|\n| one | two |\n| three | four |'
+  const inTable = await mountReading($, on, table, 'one, two.', 'box2')
+  expect(inTable.match(/"color":"#ffe066"/g)?.length ?? 0).toBeGreaterThan(2)
 })
 
 test('a table row being read gets its cells in bold', async () => {
@@ -388,6 +474,26 @@ test('by default the settings show the main voice alone, the other languages a c
   // The settings scroll between the read's state and the buttons that act, which stay put.
   expect(drawn).toContain('"overflowY":"scroll"')
   expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('band+message'))
+})
+
+test('the settings show the highlight looks, saved at once, over a sample', async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  on('config.set', async ($, e) => {
+    sets.push({ key: e.key, value: e.value })
+    return { value: e.value }
+  })
+  const ui = await paneMount($, on)
+  const drawn = JSON.stringify(await ui.drawn())
+  for (const name of Object.keys(HIGHLIGHTS)) expect(drawn).toContain(`"label":"${name}"`)
+  expect(drawn).toContain('The sentence being read, with ')
+  await ui.press({ key: 'hl-aurora' })
+  await ui.press({ key: 'mark-bar' })
+  await ui.press({ key: 'dim-on' })
+  expect(sets).toEqual([
+    { key: 'read-along.highlight', value: 'aurora' },
+    { key: 'read-along.highlightMark', value: 'bar' },
+    { key: 'read-along.dimRest', value: true },
+  ])
 })
 
 test('saved voices for a language keep it shown in the settings', { options: { voices: 'main=auto; ja=kokoro:jf_alpha; he=win:Microsoft Hila Native' } }, async ($, on) => {

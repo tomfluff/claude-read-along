@@ -27,7 +27,8 @@ Claude explains something. It is not a screen reader and doesn't replace one.
 - **Play any message.** Hover a message for its play, speed and voice
   buttons.
 - **Follow the highlight.** The sentence being spoken is highlighted in the
-  message.
+  message, in a look you pick: reverse video, theme colours, a highlighter,
+  gradients, with a bar or frame beside the line and the rest dimmed.
 - **A player above the prompt.** Pause, stop, skip back or forward, and
   change speed and voice.
 - **Auto-read.** Have each reply read when it arrives, or every update Claude
@@ -218,7 +219,9 @@ All in `/config` under read-along.
 | Say numbers and symbols as words | off | Optional: asks Claude Haiku how to say a message's numbers and symbols before reading it. See [below](#numbers-and-symbols-as-words). |
 | Say when Claude waits for your permission | off | Says "Claude is waiting for your permission" when a permission prompt opens, after anything being read. Leave it off if another mod already alerts you. |
 | Read code blocks | off | Off says "code block" instead. |
-| Highlight | `reverse` | Swaps text and background colours, which works on any theme. Or a colour: `yellow`, `#f1fa8c/#282a36` (background/text). |
+| Highlight | `reverse` | How the sentence being read looks. `reverse` swaps text and background colours, which works on any theme; `accent` and `soft` use your theme's colours; `marker` is a yellow highlighter; `sunset`, `ocean` and `aurora` are gradients; `underline` and `bold` leave the background alone. Or colours of your own: `yellow`, `#f1fa8c/#282a36` (background/text), `#ff5f6d>#ffc371` (a gradient). The settings pane shows each on a sample. |
+| Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
+| Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
 | Player | band | `band` above the prompt, `hint` (dim text under the prompt), `message` (under the message being read), `band+message`. |
 | Icons | text | `nerd` for Nerd Font media icons. |

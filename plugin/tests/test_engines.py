@@ -169,6 +169,10 @@ class Text(unittest.TestCase):
         self.assertIn("Bold and a link to code.", " ".join(text.split()))
         self.assertIn("(Code block.)", text)
 
+    def test_a_tasks_checkbox_is_not_said(self):
+        self.assertEqual(speakd.speakable("- [x] Read a table.\n- [ ] Try Japanese.", read_code=False),
+                         "Read a table.\nTry Japanese.")
+
     def test_say_swaps_written_forms_for_spoken_ones(self):
         pairs = speakd.say_pairs([["0.9", "zero point nine"], ["v0.9.1", "version zero point nine point one"],
                                   ["", "x"], ["a"], [1, 2], ["%", "percent"]])

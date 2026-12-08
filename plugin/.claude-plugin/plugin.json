@@ -82,8 +82,25 @@
     "highlight": {
       "type": "string",
       "title": "Highlight",
-      "description": "How the sentence being read is marked. reverse swaps the text and background colours, which reads on any theme. Or a background colour, optionally with a text colour after a slash: yellow, #f1fa8c/#282a36.",
+      "description": "How the sentence being read is painted. A look by name: reverse (swaps the text and background colours, reads on any theme), accent or soft (theme colours, follow a light or dark theme), marker, sunset, ocean or aurora (the last three gradients), underline or bold. Or a background colour with an optional text colour after a slash (yellow, #f1fa8c/#282a36), or hex colours joined by > for a gradient of your own (#ff5f6d>#ffc371).",
       "default": "reverse"
+    },
+    "highlightMark": {
+      "type": "string",
+      "title": "Mark the line being read",
+      "description": "Besides the sentence's own highlight: none; bar, a bar in the highlight's colour in the margin beside the line; box, a frame around it (in a table, the rules above and below the row).",
+      "default": "none",
+      "options": [
+        "none",
+        "bar",
+        "box"
+      ]
+    },
+    "dimRest": {
+      "type": "boolean",
+      "title": "Dim the rest of the message while it's read",
+      "description": "Draws the message's other lines and the line's other sentences dim, so the sentence being read stands out.",
+      "default": false
     },
     "buttons": {
       "type": "string",

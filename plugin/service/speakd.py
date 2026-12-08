@@ -86,6 +86,7 @@ def speakable(text: str, read_code: bool) -> str:
         s = re.sub(r"^#{1,6}\s+", "", s)
         s = re.sub(r"^>\s?", "", s)
         s = re.sub(r"^([-*+]|\d+[.)])\s+", "", s)
+        s = re.sub(r"^\[[ xX]\]\s+", "", s)  # a task's checkbox
         out.append(s)
     text = "\n".join(out)
     text = LINK.sub(r"\1", text)

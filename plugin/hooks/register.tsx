@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderElement, RenderInput, RenderSurface } from 'claude-code'
+import type { Elements, EngineInterface, Register, RenderElement, RenderInput, RenderSurface } from 'claude-code'
 
 import type { ReadAlongCursor, ReadAlongInfo, ReadAlongSettings, ReadAlongStatus, ReadAlongVoice } from '../types'
 
@@ -633,7 +633,8 @@ const words = (text: string, skip: [number, number][] = []) =>
 
 /** Where the sentence being heard sits in the message's markdown, if it can be found. */
 const findSentence = (raw: string, sentence: string) => {
-  const skip = [...raw.matchAll(/\]\([^)]*\)|https?:\/\/\S+/g)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number])
+  // Link targets, web addresses and a task's checkbox are never heard.
+  const skip = [...raw.matchAll(/\]\([^)]*\)|https?:\/\/\S+|^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/gm)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number])
   const rawWords = words(raw, skip)
   const target = words(sentence).map(w => w.word)
   if (target.join('').length < 2) return undefined
@@ -670,15 +671,23 @@ export const markSentence = (raw: string, sentence: string) => {
 }
 
 /**
- * The line being read, with its inline markdown drawn as Markdown would but
- * without colour: bold, italics, struck-through text and links (underlined)
- * keep their look, inline code loses only its backticks. Each piece knows
- * where it sits in the message, so the highlight covers just the sentence
- * heard. One colour on purpose: the highlight's.
+ * The line being read, with its inline markdown drawn as Claude Code's own
+ * Markdown draws it: bold, italics and struck-through text keep their look,
+ * inline code its colour without the backticks, a link its colour. Each piece
+ * knows where it sits in the message, so the highlight covers just the
+ * sentence heard.
  */
-export type InlineStyle = { bold?: true; italic?: true; strikethrough?: true; underline?: true }
-/** A run's style as Text props: `bold` is spelled `weight` now. */
-const styleProps = ({ bold, ...rest }: InlineStyle) => ({ ...rest, ...(bold ? { weight: 'bold' as const } : {}) })
+export type InlineStyle = { bold?: true; italic?: true; strikethrough?: true; underline?: true; code?: true; link?: true }
+/**
+ * A run's style as Text props, in the colours Claude Code's Markdown uses
+ * (read off its drawing in 2.1.339): inline code in the theme's `permission`,
+ * links in bright blue. `bold` is spelled `weight` now.
+ */
+const styleProps = ({ bold, code, link, ...rest }: InlineStyle) => ({
+  ...rest,
+  ...(bold ? { weight: 'bold' as const } : {}),
+  ...(code ? { color: 'permission' } : link ? { color: 'blueBright' } : {}),
+})
 /** `href`: a bare web address, drawn as an explicit link (see drawRead). */
 export type InlineRun = { text: string; style: InlineStyle; isRead: boolean; href?: string }
 
@@ -701,16 +710,21 @@ export function inlineRuns(raw: string, from: number, to: number, read: { start:
         put(src[i + 1] ?? '', base + i + 1, style)
         i += 2
       } else if ((m = rest.match(/^`([^`]+)`/))) {
-        put(m[1] ?? '', base + i + 1, style)
+        put(m[1] ?? '', base + i + 1, { ...style, code: true })
         i += m[0].length
       } else if ((m = rest.match(/^\[([^\]]+)\]\([^)\s]*(?:\s+"[^"]*")?\)/))) {
-        walk(m[1] ?? '', base + i + 1, { ...style, underline: true })
+        walk(m[1] ?? '', base + i + 1, { ...style, link: true })
         i += m[0].length
       } else if ((m = rest.match(/^<(https?:\/\/[^>\s]+)>/))) {
-        put(m[1] ?? '', base + i + 1, style, m[1])
+        put(m[1] ?? '', base + i + 1, { ...style, link: true }, m[1])
         i += m[0].length
       } else if (!/[\p{L}\p{N}]/u.test(src[i - 1] ?? '') && (m = rest.match(/^https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]]/u))) {
-        put(m[0], base + i, style, m[0])
+        put(m[0], base + i, { ...style, link: true }, m[0])
+        i += m[0].length
+      } else if ((m = rest.match(/^\n[ \t]*(?:>[ \t]?)*/))) {
+        // A line break inside the lines read stays one, as Claude Code keeps it;
+        // the next line's indent and quote marks are the block's, not its text.
+        put('\n', base + i, style)
         i += m[0].length
       } else if ((m = rest.match(/^(\*\*|__)(?=\S)([\s\S]*?\S)\1/))) {
         walk(m[2] ?? '', base + i + 2, { ...style, bold: true })
@@ -725,7 +739,7 @@ export function inlineRuns(raw: string, from: number, to: number, read: { start:
         walk(m[1] ?? '', base + i + 1, { ...style, italic: true })
         i += m[0].length
       } else {
-        put(c === '\n' ? ' ' : c, base + i, style) // a soft line break reads as a space, as in Markdown
+        put(c, base + i, style)
         i += 1
       }
     }
@@ -742,15 +756,98 @@ export function inlineRuns(raw: string, from: number, to: number, read: { start:
 }
 
 /**
- * The `highlight` setting as Text props: `reverse` swaps the text and
- * background colours, which reads on any theme; else a background colour,
- * optionally with a text colour after a slash (`#7d1010/#ffffff`).
+ * How the sentence heard is painted: the `highlight` setting, read by
+ * `parseHighlight`. A `gradient` is the background colours it runs through
+ * from its first character to its last.
  */
-export const highlightProps = (value: string): { inverse?: boolean; backgroundColor?: string; color?: string } => {
+export type Paint = {
+  inverse?: true
+  backgroundColor?: string
+  color?: string
+  underline?: true
+  weight?: 'bold'
+  gradient?: string[]
+}
+
+/**
+ * The highlight's named looks, the settings pane's buttons. `accent` and
+ * `soft` are theme colours, so they follow a light or dark theme; the others
+ * set both colours, which reads on either.
+ */
+export const HIGHLIGHTS: Record<string, string> = {
+  reverse: 'reverse',
+  accent: 'suggestion/inverseText',
+  soft: 'subtle/text',
+  marker: '#ffe066/#1a1a1a',
+  sunset: '#ff5f6d>#ffc371/#1a1a1a',
+  ocean: '#1d4ed8>#0f766e/#ffffff',
+  aurora: '#7c3aed>#2563eb>#047857/#ffffff',
+  underline: 'underline',
+  bold: 'bold',
+}
+
+const rgbOf = (color: string): [number, number, number] | undefined => {
+  const m = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+  if (!m) return undefined
+  const hex = (m[1] ?? '').length === 3 ? [...(m[1] ?? '')].map(c => c + c).join('') : (m[1] ?? '')
+  return [0, 2, 4].map(k => parseInt(hex.slice(k, k + 2), 16)) as [number, number, number]
+}
+const hexOf = (rgb: number[]) => `#${rgb.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('')}`
+/** Dark text on a light colour, light on a dark one. */
+const textFor = (rgb: number[]) => (0.2126 * (rgb[0] ?? 0) + 0.7152 * (rgb[1] ?? 0) + 0.0722 * (rgb[2] ?? 0) > 140 ? '#1a1a1a' : '#ffffff')
+
+/**
+ * The `highlight` setting as a Paint. A name from HIGHLIGHTS; `reverse`, which
+ * swaps the text and background colours and reads on any theme; `underline`
+ * or `bold`, which leave the background alone; or a background colour, a
+ * theme colour's name or a raw one, optionally with a text colour after a
+ * slash (`#7d1010/#ffffff`). Hex colours joined by `>` make a gradient
+ * (`#ff5f6d>#ffc371`). A hex background without a text colour gets dark or
+ * light text, whichever reads on it.
+ */
+export function parseHighlight(value: string): Paint {
   const v = value.trim()
-  if (!v || v === 'reverse') return { inverse: true }
-  const [bg = '', fg = ''] = v.split('/').map(s => s.trim())
-  return fg ? { backgroundColor: bg, color: fg } : { backgroundColor: bg }
+  const named = HIGHLIGHTS[v.toLowerCase()]
+  const spec = named ?? v
+  if (!spec || spec === 'reverse') return { inverse: true }
+  if (spec === 'underline') return { underline: true, color: 'suggestion' }
+  if (spec === 'bold') return { weight: 'bold', color: 'claude' }
+  const [bg = '', fg = ''] = spec.split('/').map(s => s.trim())
+  const stops = bg.split('>').map(s => s.trim()).filter(Boolean)
+  const rgbs = stops.map(rgbOf)
+  const known = rgbs.every(Boolean) ? (rgbs as number[][]) : undefined
+  const mean = known && [0, 1, 2].map(k => known.reduce((a, c) => a + (c[k] ?? 0), 0) / known.length)
+  const text = fg ? { color: fg } : mean ? { color: textFor(mean) } : {}
+  if (stops.length > 1 && known) return { gradient: stops, ...text }
+  return { backgroundColor: stops[0] ?? bg, ...text }
+}
+
+/** A gradient's colour at `t`, 0 to 1, mixed between its nearest two stops. */
+export function gradientAt(stops: string[], t: number): string {
+  const rgbs = stops.map(rgbOf).filter((c): c is [number, number, number] => !!c)
+  if (rgbs.length < 2) return stops[0] ?? ''
+  const x = Math.max(0, Math.min(1, t)) * (rgbs.length - 1)
+  const k = Math.min(rgbs.length - 2, Math.floor(x))
+  const a = rgbs[k]!
+  const b = rgbs[k + 1]!
+  return hexOf(a.map((v, c) => v + ((b[c] ?? 0) - v) * (x - k)))
+}
+
+/** The Paint as Text props at `t` along the sentence, 0 to 1. */
+export const paintAt = ({ gradient, ...rest }: Paint, t: number) => (gradient ? { ...rest, backgroundColor: gradientAt(gradient, t) } : rest)
+
+/** The colour a mark beside the line takes: the highlight's own. */
+const accentOf = (p: Paint) => p.gradient?.[0] ?? p.backgroundColor ?? (p.inverse ? 'text' : p.color) ?? 'suggestion'
+
+/**
+ * The look of a read in the message: the sentence's paint; what marks the
+ * line it is on (`bar`, a bar in the margin beside it; `box`, a frame around
+ * it); and whether the rest of the message is dimmed while it is read.
+ */
+export type ReadLook = { paint: Paint; mark: 'none' | 'bar' | 'box'; dim: boolean }
+const readLook = (): ReadLook => {
+  const mark = str('highlightMark', 'none')
+  return { paint: parseHighlight(str('highlight', 'reverse')), mark: mark === 'bar' || mark === 'box' ? mark : 'none', dim: bool('dimRest', false) }
 }
 
 /**
@@ -798,12 +895,64 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
   }
 }
 
+type Ui = Elements[RenderSurface]
+
+/**
+ * The frame around the line being read (`box`): its left side in the margin,
+ * so the text stays where it was. It adds a row above and below the line.
+ */
+const boxFrame = (look: ReadLook) => (look.mark === 'box' ? { borderStyle: 'round', borderColor: accentOf(look.paint), marginLeft: -1 } : {})
+
+/**
+ * Runs as Text pieces: each in its own style, those read on the paint (a
+ * gradient a character at a time, `t` giving each one's place along it), the
+ * others dimmed where the look dims the rest. A web address is drawn as a
+ * link holding its text: left as plain text, the terminal made it a link of
+ * its own and dropped the background.
+ */
+function paintRuns({ Text, Link }: Ui, runs: InlineRun[], look: ReadLook, t: (k: number) => number): RenderElement[] {
+  let k = 0
+  return runs.map(r => {
+    const own = { ...styleProps(r.style), ...(look.dim && !r.isRead ? { dimColor: true } : {}) }
+    const piece = !r.isRead ? (
+      <Text {...own}>{r.text}</Text>
+    ) : look.paint.gradient ? (
+      <Text {...own}>
+        {[...r.text].map(ch => (
+          <Text {...paintAt(look.paint, t(k++))}>{ch}</Text>
+        ))}
+      </Text>
+    ) : (
+      <Text {...own} {...paintAt(look.paint, 0)}>
+        {r.text}
+      </Text>
+    )
+    return r.href ? <Link href={r.href}>{piece}</Link> : piece
+  })
+}
+
+/**
+ * The mark beside the line being read (`bar`): a column of half blocks in the
+ * message's left margin, as tall as the line, placed over the margin so
+ * nothing moves. On a message's first row it covers the ● there.
+ */
+const markBar = ({ Box, Text }: Ui, look: ReadLook) =>
+  look.mark === 'bar'
+    ? [
+        <Box position="absolute" top={0} left={-2} width={1} height="100%" overflow="hidden">
+          <Text color={accentOf(look.paint)}>{Array.from({ length: 60 }, () => '▌').join('\n')}</Text>
+        </Box>,
+      ]
+    : []
+
 /**
  * The message while one of its sentences is heard, drawn by the mod: the
- * lines before and after stay markdown, and the line being read is text with
- * the sentence highlighted. Markdown has no background colour, so this is
- * the one way to paint one. Undefined where the line is in a table or a code
- * block, which only draw right whole.
+ * lines before and after stay markdown, and the lines being read are text
+ * drawn as Claude Code's Markdown draws them (a heading's weight and
+ * underline, a list's marker and checkbox, a quote's bar), with the sentence
+ * on the highlight. Markdown has no background colour, so this is the one way
+ * to paint one. Undefined where the line is in a code block, which only draws
+ * right whole; a table has its own drawing.
  */
 function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string): RenderElement | undefined {
   const lineStart = raw.lastIndexOf('\n', at.start - 1) + 1
@@ -813,21 +962,44 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
   if (fences % 2 === 1) return undefined
   if (/^\s*\|/.test(line)) return drawTable($, e, raw, at, lead)
 
-  const { Box, Text, Markdown, Link } = $.ui.resolve(e)
+  const ui = $.ui.resolve(e)
+  const { Box, Text } = ui
+  const look = readLook()
+  const dim = look.dim ? { dimColor: true } : {}
+  const room = (e.viewport?.columns ?? 100) - 4
   const before = raw.slice(0, lineStart).replace(/\s+$/, '')
   const after = splitAfter(raw.slice(lineEnd))
   const gapBefore = /\n\s*\n\s*$/.test(raw.slice(0, lineStart)) ? 1 : 0
 
-  // The line's own markup: a list marker becomes a bullet, a heading goes bold.
-  const marker = line.match(/^(\s*)([-*+]|\d+[.)])\s+/)
-  const heading = line.match(/^#{1,6}\s+/)
-  const quote = line.match(/^>\s?/)
+  // The line's own markup, drawn as Claude Code draws it: a list marker (`-`
+  // for any bullet) and a task's checkbox, a heading's weight (an h1 also
+  // italic and underlined), a quote's dim bar and italics.
+  const marker = line.match(/^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/)
+  const heading = marker ? null : line.match(/^(#{1,6})\s+/)
+  const quote = marker || heading ? null : line.match(/^\s*>\s?/)
   const skipped = (marker?.[0] ?? heading?.[0] ?? quote?.[0] ?? '').length
-  // The marker as Claude Code draws it (`-` for any bullet), in a column of its
-  // own so a wrapped line hangs under the text, not under the marker.
-  const prefix = marker ? `${marker[1]}${/\d/.test(marker[2] ?? '') ? marker[2] : '-'} ` : quote ? '│ ' : ''
+  const depth = heading?.[1]?.length ?? 0
+  const lineStyle = depth === 1 ? { weight: 'bold' as const, italic: true, underline: true } : depth > 1 ? { weight: 'bold' as const } : quote ? { italic: true } : {}
   const runs = inlineRuns(raw, lineStart + skipped, lineEnd, at)
-  const hl = highlightProps(str('highlight', 'reverse'))
+  const readCount = runs.filter(r => r.isRead).reduce((n, r) => n + [...r.text].length, 0)
+  const pieces = paintRuns(ui, runs, look, k => (readCount > 1 ? k / (readCount - 1) : 0))
+
+  // The marker in a column of its own, so a wrapped line hangs under the
+  // text, not under the marker.
+  const prefix = marker
+    ? [
+        <Box flexShrink={0}>
+          <Text {...dim}>{`${marker[1]}${/\d/.test(marker[2] ?? '') ? marker[2] : '-'} ${marker[3] ? `${marker[3].trim()} ` : ''}`}</Text>
+        </Box>,
+      ]
+    : quote
+      ? [
+          <Box flexShrink={0}>
+            <Text dimColor>{'▎ '}</Text>
+          </Box>,
+        ]
+      : []
+  const frame = boxFrame(look)
 
   // marginTop: the engine draws each message with a blank row above it; without
   // it, a message being read sat flush against the one before until reading ended.
@@ -835,43 +1007,20 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
     <Box flexDirection="row" marginTop={1}>
       <Text>{lead}</Text>
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        {before ? [<Markdown text={before} />] : []}
-        <Box marginTop={before ? gapBefore : 0}>
-          {prefix
-            ? [
-                <Box flexShrink={0}>
-                  <Text>{prefix}</Text>
-                </Box>,
-              ]
-            : []}
+        {before ? [markdownBlock(ui, before, look, room)] : []}
+        <Box marginTop={before ? gapBefore : 0} {...frame}>
+          {markBar(ui, look)}
+          {prefix}
           <Box flexGrow={1} flexShrink={1}>
-            <Text {...(heading !== null ? { weight: 'bold' as const } : {})}>
-              {runs.map(r => {
-                // A web address is drawn as a link holding the highlighted text:
-                // left as plain text, the terminal made it a link of its own
-                // and dropped the background.
-                const piece = (
-                  <Text {...styleProps(r.style)} {...(r.isRead ? hl : {})}>
-                    {r.text}
-                  </Text>
-                )
-                return r.href ? <Link href={r.href}>{piece}</Link> : piece
-              })}
-            </Text>
+            <Text {...lineStyle}>{pieces}</Text>
           </Box>
         </Box>
         {after.parts.map(p => (
           <Box marginTop={p.gap} paddingLeft={p.indent}>
-            <Markdown text={p.text} />
+            {markdownBlock(ui, p.text, look, room - p.indent)}
           </Box>
         ))}
-        {after.rest
-          ? [
-              <Box marginTop={after.restGap}>
-                <Markdown text={after.rest} />
-              </Box>,
-            ]
-          : []}
+        {after.rest ? [<Box marginTop={after.restGap}>{markdownBlock(ui, after.rest, look, room)}</Box>] : []}
       </Box>
     </Box>
   )
@@ -1030,62 +1179,131 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
   const widths = fitColumns(table, (e.viewport?.columns ?? 100) - 4)
   if (!widths) return undefined
 
-  const { Box, Text, Markdown } = $.ui.resolve(e)
-  const hl = highlightProps(str('highlight', 'reverse'))
+  const ui = $.ui.resolve(e)
+  const { Box, Text } = ui
+  const look = readLook()
   const tableStart = starts[first] ?? 0
   const tableEnd = (starts[last + 1] ?? raw.length + 1) - 1
   const before = raw.slice(0, tableStart).replace(/\s+$/, '')
   const after = raw.slice(tableEnd).replace(/^\s+/, '')
-  const rule = (l: string, m: string, r: string) => <Text>{l + widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
-  // A row is as many lines as its tallest cell wraps to; the row being read
-  // is on the highlight in all of them.
-  const row = (r: TableLayout['rows'][number]) => {
-    const cells = widths.map((w, c) => wrapRuns(r.cells[c] ?? [], w))
-    const height = Math.max(1, ...cells.map(l => l.length))
-    const paint = r.isRead ? hl : {}
-    const heavy = r.isHeader ? { weight: 'bold' as const } : {}
-    return Array.from({ length: height }, (_, k) => (
-      <Text wrap="truncate-end">
-        {'│'}
-        {widths.map((w, c) => {
-          const runs = cells[c]?.[k] ?? []
-          const gap = w - cellWidth(runs.map(x => x.text).join(''))
-          const align = table.aligns[c] ?? 'left'
-          const left = align === 'right' ? gap : align === 'center' ? Math.floor(gap / 2) : 0
-          return (
-            <Text>
-              <Text {...paint}>{' '.repeat(left + 1)}</Text>
-              {runs.map(x => (
-                <Text {...styleProps(x.style)} {...heavy} {...paint}>
-                  {x.text}
-                </Text>
-              ))}
-              <Text {...paint}>{' '.repeat(gap - left + 1)}</Text>
-              {'│'}
-            </Text>
-          )
-        })}
-      </Text>
-    ))
-  }
+  const room = (e.viewport?.columns ?? 100) - 4
   return (
     <Box flexDirection="row" marginTop={1}>
       <Text>{lead}</Text>
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        {before ? [<Markdown text={before} />] : []}
+        {before ? [markdownBlock(ui, before, look, room)] : []}
         <Box flexDirection="column" marginTop={before ? 1 : 0}>
-          {rule('┌', '┬', '┐')}
-          {table.rows.flatMap((r, i) => (i < table.rows.length - 1 ? [...row(r), rule('├', '┼', '┤')] : row(r)))}
-          {rule('└', '┴', '┘')}
+          {tableGrid(ui, table, widths, look)}
         </Box>
-        {after
-          ? [
-              <Box marginTop={1}>
-                <Markdown text={after} />
-              </Box>,
-            ]
-          : []}
+        {after ? [<Box marginTop={1}>{markdownBlock(ui, after, look, room)}</Box>] : []}
       </Box>
+    </Box>
+  )
+}
+
+/**
+ * A table drawn by the mod in Claude Code's box-drawing style: a rule between
+ * every row, the header's cells centred. The row being read is on the
+ * highlight, a gradient running across the table; with `box`, the rules next
+ * to it are in the highlight's colour, so it is framed without leaving the
+ * grid; the other rows are dim where the look dims the rest.
+ */
+function tableGrid(ui: Ui, table: TableLayout, widths: number[], look: ReadLook): RenderElement[] {
+  const { Box, Text } = ui
+  const dim = look.dim ? { dimColor: true } : {}
+  const accent = accentOf(look.paint)
+  const isBoxed = look.mark === 'box'
+  const rule = (l: string, m: string, r: string, isFrame = false) => (
+    <Text {...(isFrame ? { color: accent } : dim)}>{l + widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
+  )
+  const inner = widths.reduce((a, w) => a + w + 3, 0) - 1 // a line's width inside its outer bars
+  // A row is as many lines as its tallest cell wraps to; the row being read is
+  // on the highlight in all of them.
+  const row = (r: TableLayout['rows'][number]) => {
+    const cells = widths.map((w, c) => wrapRuns(r.cells[c] ?? [], w))
+    const height = Math.max(1, ...cells.map(l => l.length))
+    const bar = <Text {...(r.isRead && isBoxed ? { color: accent } : r.isRead ? {} : dim)}>{'│'}</Text>
+    const lines = Array.from({ length: height }, (_, k) => {
+      let x = 0
+      const at = (n: number) => {
+        const from = x
+        x += n
+        return (i: number) => (inner > 1 ? (from + i) / (inner - 1) : 0)
+      }
+      // Padding is read text too: a row of spaces on the paint.
+      const pad = (n: number) => paintRuns(ui, n > 0 ? [{ text: ' '.repeat(n), style: {}, isRead: r.isRead }] : [], look, at(n))
+      return (
+        <Text wrap="truncate-end">
+          {bar}
+          {widths.map((w, c) => {
+            const runs = cells[c]?.[k] ?? []
+            const gap = w - cellWidth(runs.map(u => u.text).join(''))
+            // Claude Code centres the header's cells and draws them regular.
+            const align = r.isHeader ? 'center' : (table.aligns[c] ?? 'left')
+            const left = align === 'right' ? gap : align === 'center' ? Math.floor(gap / 2) : 0
+            const front = pad(left + 1)
+            const text = paintRuns(ui, runs, look, at(runs.reduce((n, u) => n + [...u.text].length, 0)))
+            const tail = pad(gap - left + 1)
+            x += 1 // the bar after the cell
+            return (
+              <Text>
+                {front}
+                {text}
+                {tail}
+                {bar}
+              </Text>
+            )
+          })}
+        </Text>
+      )
+    })
+    return r.isRead && look.mark === 'bar'
+      ? [
+          <Box flexDirection="column">
+            {markBar(ui, look)}
+            {lines}
+          </Box>,
+        ]
+      : lines
+  }
+  const readAt = table.rows.findIndex(r => r.isRead)
+  return [
+    rule('┌', '┬', '┐', isBoxed && readAt === 0),
+    ...table.rows.flatMap((r, i) => (i < table.rows.length - 1 ? [...row(r), rule('├', '┼', '┤', isBoxed && (readAt === i || readAt === i + 1))] : row(r))),
+    rule('└', '┴', '┘', isBoxed && readAt === table.rows.length - 1),
+  ]
+}
+
+/**
+ * Markdown around the lines being read: Claude Code's own drawing, dim where
+ * the look dims the rest. Its Markdown dims everything but a table, so then
+ * each table in it is drawn by the mod, dim, to `room` cells.
+ */
+function markdownBlock(ui: Ui, text: string, look: ReadLook, room: number): RenderElement {
+  const { Box, Markdown } = ui
+  if (!look.dim) return <Markdown text={text} />
+  // Split into runs of table lines and the rest, code blocks left whole.
+  const blocks: { lines: string[]; isTable: boolean }[] = []
+  let isCode = false
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) isCode = !isCode
+    const isTable = !isCode && /^\s*\|/.test(line)
+    const last = blocks[blocks.length - 1]
+    if (last && last.isTable === isTable) last.lines.push(line)
+    else blocks.push({ lines: [line], isTable })
+  }
+  const parts = blocks.flatMap(b => {
+    const table = b.isTable ? layoutTable(b.lines, -1) : undefined
+    const widths = table && fitColumns(table, room)
+    if (table && widths) return [tableGrid(ui, table, widths, look)]
+    const md = b.lines.join('\n').replace(/^\s+|\s+$/g, '')
+    return md ? [[<Markdown text={md} dimColor />]] : []
+  })
+  return (
+    <Box flexDirection="column" rowGap={1}>
+      {parts.map(p => (
+        <Box flexDirection="column">{p}</Box>
+      ))}
     </Box>
   )
 }
@@ -1554,6 +1772,55 @@ export const register: Register = (on, options) => {
  * which scroll (\`canScroll\`) where the pane is shorter, and the buttons that
  * act at the bottom.
  */
+/** A sample read in the settings pane: its middle sentence is the one heard. */
+const SAMPLE = 'The sentence before. The sentence being read, with **bold** and `code` in it. The next one waits.'
+
+/**
+ * The settings pane's highlight rows: the looks by name, the mark beside the
+ * line and the dimming, each saved at once, over a sample drawn as a read is.
+ */
+function highlightRows($: $, e: RenderInput<'Pane'>): RenderElement {
+  const ui = $.ui.resolve(e)
+  const { Box, Text, Button } = ui
+  const look = readLook()
+  const chosen = str('highlight', 'reverse').trim()
+  const name = chosen.toLowerCase() in HIGHLIGHTS ? chosen.toLowerCase() : chosen ? null : 'reverse'
+  const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
+  const set = (key: string, value: string | boolean) => $.config.set({ key: `read-along.${key}`, value })
+  const from = SAMPLE.indexOf('The sentence being')
+  const to = SAMPLE.indexOf(' The next')
+  const runs = inlineRuns(SAMPLE, 0, SAMPLE.length, { start: from, end: to })
+  const count = runs.filter(r => r.isRead).reduce((n, r) => n + [...r.text].length, 0)
+  const frame = boxFrame(look)
+  return (
+    <Box key="look" flexDirection="column">
+      <Text weight="bold">Highlight</Text>
+      <Box columnGap={1} flexWrap="wrap">
+        {Object.keys(HIGHLIGHTS).map(v => (
+          <Button key={`hl-${v}`} label={v} variant={pick(name === v)} onPress={() => set('highlight', v)} />
+        ))}
+        {name === null ? [<Text dimColor>{`yours: ${chosen}`}</Text>] : []}
+      </Box>
+      <Box columnGap={1} flexWrap="wrap">
+        <Text dimColor>mark the line:</Text>
+        {(['none', 'bar', 'box'] as const).map(v => (
+          <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => set('highlightMark', v)} />
+        ))}
+        <Text dimColor>dim the rest:</Text>
+        {(['off', 'on'] as const).map(v => (
+          <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => set('dimRest', v === 'on')} />
+        ))}
+      </Box>
+      <Box marginTop={1} paddingLeft={2}>
+        <Box flexGrow={1} flexShrink={1} {...frame}>
+          {markBar(ui, look)}
+          <Text>{paintRuns(ui, runs, look, k => (count > 1 ? k / (count - 1) : 0))}</Text>
+        </Box>
+      </Box>
+    </Box>
+  )
+}
+
 async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): Promise<RenderElement> {
   saw(e)
   const { Box, Text, Button } = $.ui.resolve(e)
@@ -1672,8 +1939,9 @@ async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): P
             <Button key={`player-${v}`} label={v} variant={pick(playerAt() === v)} onPress={() => $.config.set({ key: 'read-along.player', value: v })} />
           ))}
         </Box>
+        {highlightRows($, e)}
         <Text dimColor>
-          Choices here last for this conversation, a resume included, until you save them. Voice lists, the highlight, icons and the message buttons are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
+          Choices here last for this conversation, a resume included, until you save them; the player and the highlight are saved at once. Voice lists, icons, the message buttons and a highlight in colours of your own are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
         </Text>
       </Box>
       <Box columnGap={1}>
