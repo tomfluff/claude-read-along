@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { factoryDefaults, formatVoices, highlightProps, inlineRuns, layoutTable, markSentence, messageKey, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows } from '../hooks/register'
+import { factoryDefaults, fitColumns, formatVoices, highlightProps, inlineRuns, layoutTable, markSentence, messageKey, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -145,7 +145,8 @@ const bandHog = {
   name: 'band-hog',
   tier: 'prepend' as const,
   register: ((on) => {
-    on('ui.render', { component: 'AbovePrompt' }, async ($, e) => {
+    // Since the band became a row per mod, only a hook naming every plugin takes read-along's away.
+    on('ui.render', { component: 'AbovePrompt', plugin: '*' }, async ($, e) => {
       const { Text } = $.ui.resolve(e)
       return <Text>hog</Text>
     })
@@ -165,12 +166,13 @@ test('a mod that hides the band is noticed, once a session', { plugins: [bandHog
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })
   await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })
   await clock.advance(3500)
   await clock.advance(2000)
-  expect(toasts.filter(t => t.includes('another mod hides the player')).length).toBe(1)
+  expect(toasts.filter(t => t.includes('another mod draws over the player')).length).toBe(1)
 })
 
 test('a band passed on is not reported, and the check redraws no message', async ($, on) => {
@@ -190,6 +192,7 @@ test('a band passed on is not reported, and the check redraws no message', async
   })
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })
   await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })
@@ -435,4 +438,48 @@ test('with words on, the read carries the spoken forms Haiku gave', { options: {
   expect(toasts).toEqual([])
   expect(asked).toBe(1) // asked once per message
   expect((sent[2] as { say: unknown[] }).say).toEqual([['v0.9.1', 'version zero point nine point one']])
+})
+
+test('a table wider than a narrow conversation column (a pane docked) still gets the background', { options: { highlight: '#7d1010/#ffffff' } }, async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USER: 'tester' })
+  const reply = '| Engine | Runs on | Languages | Notes |\n|---|---|---|---|\n| kokoro | Kokoro ONNX on the CPU | English and Japanese | fast and natural sounding |\n| espeak | eSpeak NG | many | robotic but always there |'
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    const status = e.url.endsWith('/status') ? { state: 'playing', key: messageKey('a', reply), label: 'reply', text: 'kokoro, Kokoro ONNX on the CPU, English and Japanese, fast and natural sounding.', sentence: 0, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
+  })
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3300)
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: reply, isFirstOfReply: true }, viewport: { columns: 66, rows: 44, isFullscreen: true }, requestId: 't1' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"backgroundColor":"#7d1010"')
+})
+
+test('a table too wide for the column gets narrower columns, as Claude Code fits its own', async () => {
+  const lines = ['| Engine | Notes |', '|---|---|', '| kokoro | fast and natural sounding |', '| espeak | robotic but always there |']
+  const t = layoutTable(lines, 2)!
+  expect(t.widths).toEqual([6, 25])
+  expect(fitColumns(t, 38)).toEqual([6, 25]) // fits whole: 6 + 25 + 7 for the borders
+  expect(fitColumns(t, 30)).toEqual([6, 17]) // each column its longest word, the rest to the one that wants more
+  expect(fitColumns(t, 20)).toEqual([6, 7]) // not even the words fit: shrunk, words broken
+  expect(fitColumns(t, 10)).toBeUndefined() // under two cells a column
+})
+
+test('a cell wraps between words, keeps its styles, and breaks a word only when it alone is too wide', async () => {
+  const runs = inlineRuns('fast **and natural** sounding', 0, 29, { start: 0, end: 29 })
+  const lines = wrapRuns(runs, 9)
+  expect(lines.map(l => l.map(r => r.text).join(''))).toEqual(['fast and', 'natural', 'sounding'])
+  expect(lines[0]).toEqual([
+    { text: 'fast ', style: {}, isRead: true },
+    { text: 'and', style: { bold: true }, isRead: true },
+  ])
+  expect(lines[1]).toEqual([{ text: 'natural', style: { bold: true }, isRead: true }])
+  expect(wrapRuns(inlineRuns('unbelievable', 0, 12, { start: 0, end: 0 }), 5).map(l => l.map(r => r.text).join(''))).toEqual(['unbel', 'ievab', 'le'])
+  expect(wrapRuns(inlineRuns('日本語です', 0, 5, { start: 0, end: 0 }), 5).map(l => l.map(r => r.text).join(''))).toEqual(['日本', '語で', 'す'])
+  expect(wrapRuns([], 4)).toEqual([[]])
 })

@@ -133,11 +133,12 @@ const saw = (e: { surface: RenderSurface; component: string }) => {
 const bottomKind = () => (playerAt() === 'message' ? 'none' : playerAt() === 'hint' ? 'hint' : 'band')
 
 /**
- * Whether another mod hides the player band. The band is one tree the mods
- * draw in turn, in \`enabledPlugins\` order, and a mod listed before
- * read-along that draws its own band without passing it on keeps read-along's
- * hook from running at all, so read-along can't see it from inside the hook.
- * Instead, after the session starts and after each turn, the clock redraws
+ * Whether another mod hides the player band. The band is a row per mod (it
+ * was one shared tree before Claude Code 2.1.339 or so), and a mod takes
+ * read-along's row away with an \`AbovePrompt\` hook for every plugin
+ * (\`plugin: '*'\`) that answers without passing it on. That keeps
+ * read-along's hook from running at all, so read-along can't see it from
+ * inside the hook. Instead, after the session starts and after each turn, the clock redraws
  * the band and the hint line (bumping \`bandCheck\`, which only those two
  * read: \`$.ui.invalidate\` would redraw every message's buttons too, the
  * transcript jitter again) and watches which of read-along's hooks run: the
@@ -179,7 +180,7 @@ async function checkBand($: $) {
   if (isHidden && !band.isToasted) {
     band.isToasted = true
     $.ui.toast(
-      'Read-along: another mod hides the player above the prompt, so it shows under the prompt for now. Move read-along up in enabledPlugins (~/.claude/settings.json) to get it back; /read-along doctor says more.',
+      'Read-along: another mod draws over the player above the prompt, so it shows under the prompt for now. /read-along doctor says more.',
       { timeoutMs: 12000 },
     )
   }
@@ -522,7 +523,7 @@ async function surfacesReport($: $) {
       band.isHidden === undefined
         ? 'Player above the prompt: not checked yet (it is checked after each turn).'
         : band.isHidden
-          ? 'Player above the prompt: hidden by another mod, so it shows on the line under the prompt. A mod listed before read-along in enabledPlugins (~/.claude/settings.json) draws there without passing the band on; move read-along above it, or set player to hint.'
+          ? 'Player above the prompt: hidden by another mod, so it shows on the line under the prompt. A mod draws over every mod\'s row there; turn that mod off, move read-along above it in enabledPlugins (~/.claude/settings.json), or set player to hint.'
           : 'Player above the prompt: shown.',
     )
   }
@@ -654,6 +655,8 @@ export const markSentence = (raw: string, sentence: string) => {
  * heard. One colour on purpose: the highlight's.
  */
 export type InlineStyle = { bold?: true; italic?: true; strikethrough?: true; underline?: true }
+/** A run's style as Text props: `bold` is spelled `weight` now. */
+const styleProps = ({ bold, ...rest }: InlineStyle) => ({ ...rest, ...(bold ? { weight: 'bold' as const } : {}) })
 /** `href`: a bare web address, drawn as an explicit link (see drawRead). */
 export type InlineRun = { text: string; style: InlineStyle; isRead: boolean; href?: string }
 
@@ -820,13 +823,13 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
               ]
             : []}
           <Box flexGrow={1} flexShrink={1}>
-            <Text bold={heading !== null}>
+            <Text {...(heading !== null ? { weight: 'bold' as const } : {})}>
               {runs.map(r => {
                 // A web address is drawn as a link holding the highlighted text:
                 // left as plain text, the terminal made it a link of its own
                 // and dropped the background.
                 const piece = (
-                  <Text {...r.style} {...(r.isRead ? hl : {})}>
+                  <Text {...styleProps(r.style)} {...(r.isRead ? hl : {})}>
                     {r.text}
                   </Text>
                 )
@@ -899,11 +902,92 @@ export function layoutTable(lines: string[], readLine: number): TableLayout | un
 }
 
 /**
+ * The columns' widths for a table to fit `room` cells, borders included, as
+ * Claude Code fits its own: each column whole if all fit; else each at its
+ * longest word, the rest shared by how much more each wants; else shrunk in
+ * proportion, words broken. Undefined below two cells a column.
+ */
+export function fitColumns(table: TableLayout, room: number): number[] | undefined {
+  const ideal = table.widths
+  const n = ideal.length
+  const avail = room - (3 * n + 1)
+  const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+  if (sum(ideal) <= avail) return ideal
+  if (avail < 2 * n) return undefined
+  const longestWord = (c: number) => Math.max(1, ...table.rows.flatMap(r => (r.cells[c] ?? []).map(x => x.text).join('').split(/\s+/).map(cellWidth)))
+  const least = ideal.map((w, c) => Math.min(w, longestWord(c)))
+  // Hands out `extra` cells by `weights`, whole cells, the remainder to the largest shares.
+  const share = (base: number[], extra: number, weights: number[]) => {
+    const total = sum(weights) || 1
+    const exact = weights.map(w => (extra * w) / total)
+    const out = base.map((b, c) => b + Math.floor(exact[c] ?? 0))
+    const order = exact.map((x, c) => [x - Math.floor(x), c] as const).sort((a, b) => b[0] - a[0])
+    for (let k = 0, left = avail - sum(out); left > 0; k++, left--) out[order[k % n]![1]]!++
+    return out
+  }
+  if (sum(least) <= avail) return share(least, avail - sum(least), ideal.map((w, c) => w - least[c]!))
+  return share(least.map(() => 2), avail - 2 * n, least.map(w => Math.max(0, w - 2)))
+}
+
+/**
+ * A cell's runs wrapped to `width` cells: lines of runs, broken between
+ * words, and inside a word only where the word alone is wider. At least one line.
+ */
+export function wrapRuns(runs: InlineRun[], width: number): InlineRun[][] {
+  type Ch = { ch: string; run: number; w: number }
+  const words: { gap?: Ch; chars: Ch[] }[] = []
+  let gap: Ch | undefined
+  let word: Ch[] = []
+  const flush = () => {
+    if (word.length) words.push({ ...(gap ? { gap } : {}), chars: word })
+    word = []
+    gap = undefined
+  }
+  runs.forEach((r, run) => {
+    for (const ch of r.text) {
+      if (/\s/.test(ch)) {
+        if (word.length) flush()
+        gap = { ch: ' ', run, w: 1 }
+      } else word.push({ ch, run, w: cellWidth(ch) })
+    }
+  })
+  flush()
+  const lines: Ch[][] = [[]]
+  const widthOf = (xs: Ch[]) => xs.reduce((a, x) => a + x.w, 0)
+  for (const { gap: g, chars } of words) {
+    let line = lines[lines.length - 1]!
+    const fits = widthOf(line) + (line.length && g ? 1 : 0) + widthOf(chars) <= width
+    if (fits) {
+      if (line.length && g) line.push(g)
+      line.push(...chars)
+      continue
+    }
+    if (line.length) lines.push((line = []))
+    for (const ch of chars) {
+      if (line.length && widthOf(line) + ch.w > width) lines.push((line = []))
+      line.push(ch)
+    }
+  }
+  // Back to runs: neighbouring characters of one run join again.
+  return lines.map(line => {
+    const out: { run: number; text: string }[] = []
+    for (const x of line) {
+      const last = out[out.length - 1]
+      if (last?.run === x.run) last.text += x.ch
+      else out.push({ run: x.run, text: x.ch })
+    }
+    return out.map(({ run, text }) => ({ ...runs[run]!, text }))
+  })
+}
+
+/**
  * A message whose sentence being heard is a table row, drawn by the mod: the
  * table in Claude Code's box-drawing style (a rule between every row), the row
  * being read on the highlight's background, the text around it markdown. Claude Code draws its
- * own tables, which take no background. Undefined where the table doesn't fit
- * the width, which leaves Claude Code's table with the row in bold.
+ * own tables, which take no background. A table wider than the conversation's
+ * column wraps its cells' text inside narrower columns, as Claude Code's does.
+ * Undefined where not even that fits, which leaves Claude Code's table with
+ * the row in bold.
  */
 function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string): RenderElement | undefined {
   // The table: the run of `|` lines around the sentence.
@@ -919,8 +1003,10 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
   const lines = Array.from({ length: last - first + 1 }, (_, k) => lineText(first + k))
   const table = layoutTable(lines, at0 - first)
   if (!table) return undefined
-  const total = table.widths.reduce((a, w) => a + w + 3, 1)
-  if (total > (e.viewport?.columns ?? 100) - 4) return undefined
+  // The conversation's column (only that, beside a docked pane), less the
+  // lead and a margin at the right.
+  const widths = fitColumns(table, (e.viewport?.columns ?? 100) - 4)
+  if (!widths) return undefined
 
   const { Box, Text, Markdown } = $.ui.resolve(e)
   const hl = highlightProps(str('highlight', 'reverse'))
@@ -928,32 +1014,38 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
   const tableEnd = (starts[last + 1] ?? raw.length + 1) - 1
   const before = raw.slice(0, tableStart).replace(/\s+$/, '')
   const after = raw.slice(tableEnd).replace(/^\s+/, '')
-  const rule = (l: string, m: string, r: string) => <Text>{l + table.widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
-  const row = (r: TableLayout['rows'][number]) => (
-    <Text>
-      {'│'}
-      {table.widths.map((w, c) => {
-        const runs = r.cells[c] ?? []
-        const gap = w - cellWidth(runs.map(x => x.text).join(''))
-        const align = table.aligns[c] ?? 'left'
-        const left = align === 'right' ? gap : align === 'center' ? Math.floor(gap / 2) : 0
-        const paint = r.isRead ? hl : {}
-        const bold = r.isHeader ? { bold: true as const } : {}
-        return (
-          <Text>
-            <Text {...paint}>{' '.repeat(left + 1)}</Text>
-            {runs.map(x => (
-              <Text {...x.style} {...bold} {...paint}>
-                {x.text}
-              </Text>
-            ))}
-            <Text {...paint}>{' '.repeat(gap - left + 1)}</Text>
-            {'│'}
-          </Text>
-        )
-      })}
-    </Text>
-  )
+  const rule = (l: string, m: string, r: string) => <Text>{l + widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
+  // A row is as many lines as its tallest cell wraps to; the row being read
+  // is on the highlight in all of them.
+  const row = (r: TableLayout['rows'][number]) => {
+    const cells = widths.map((w, c) => wrapRuns(r.cells[c] ?? [], w))
+    const height = Math.max(1, ...cells.map(l => l.length))
+    const paint = r.isRead ? hl : {}
+    const heavy = r.isHeader ? { weight: 'bold' as const } : {}
+    return Array.from({ length: height }, (_, k) => (
+      <Text wrap="truncate-end">
+        {'│'}
+        {widths.map((w, c) => {
+          const runs = cells[c]?.[k] ?? []
+          const gap = w - cellWidth(runs.map(x => x.text).join(''))
+          const align = table.aligns[c] ?? 'left'
+          const left = align === 'right' ? gap : align === 'center' ? Math.floor(gap / 2) : 0
+          return (
+            <Text>
+              <Text {...paint}>{' '.repeat(left + 1)}</Text>
+              {runs.map(x => (
+                <Text {...styleProps(x.style)} {...heavy} {...paint}>
+                  {x.text}
+                </Text>
+              ))}
+              <Text {...paint}>{' '.repeat(gap - left + 1)}</Text>
+              {'│'}
+            </Text>
+          )
+        })}
+      </Text>
+    ))
+  }
   return (
     <Box flexDirection="row" marginTop={1}>
       <Text>{lead}</Text>
@@ -961,7 +1053,7 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
         {before ? [<Markdown text={before} />] : []}
         <Box flexDirection="column" marginTop={before ? 1 : 0}>
           {rule('┌', '┬', '┐')}
-          {table.rows.flatMap((r, i) => (i < table.rows.length - 1 ? [row(r), rule('├', '┼', '┤')] : [row(r)]))}
+          {table.rows.flatMap((r, i) => (i < table.rows.length - 1 ? [...row(r), rule('├', '┼', '┤')] : row(r)))}
           {rule('└', '┴', '┘')}
         </Box>
         {after
@@ -1110,7 +1202,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
     return (
       <Box columnGap={1} flexWrap="nowrap" paddingX={1}>
         <Text wrap="truncate-end">
-          <Text color="magenta" bold>
+          <Text color="magenta" weight="bold">
             {icon('idle')}
             {'  '}
             {voiceName(await mainVoice($, s))}
@@ -1138,12 +1230,12 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
   const width = Math.max(4, Math.min(40, cols - fixed))
   return (
     <Box flexWrap="nowrap" paddingX={1}>
-      <Text color="cyan" bold>
+      <Text color="cyan" weight="bold">
         {icon(stateOf(status))}
         {'  '}
       </Text>
       <Button key="voice" plain label={voice} onPress={() => nextVoice($)}>
-        <Text color="cyan" bold>
+        <Text color="cyan" weight="bold">
           {voice}
         </Text>
       </Button>
@@ -1385,23 +1477,13 @@ export const register: Register = (on, options) => {
   // The player at the bottom: one row that is always there, idle or reading,
   // so it never pushes the transcript when a read starts or ends. With
   // `player: hint` it is a dim tail on the hint line under the prompt instead.
-  // Other mods draw here too: their band stays, under the player's row,
-  // rather than the player hiding it. The band is one tree that each mod in
-  // turn either passes on or wraps, so the player wraps theirs to sit on top;
-  // should drawing the player fail, the .catch below hands theirs on alone.
+  // The band is a row per mod, so other mods' rows stay beside this one.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     saw(e)
     await read($, bandCheck) // so the band check redraws this, and only this and the hint line
     if (e.surface === 'terminal') band.sawBand = true
     if (e.props.hasSurvey || bottomKind() !== 'band') return next(e)
-    const others = await next(e)
-    const { Box } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column">
-        {await playerRow($, e)}
-        {others}
-      </Box>
-    )
+    return playerRow($, e)
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
@@ -1450,7 +1532,7 @@ export const register: Register = (on, options) => {
           const more = open === group ? voicesFor(all, group, info).filter(v => !options.includes(v.id)) : []
           return (
             <Box key={`group-${group}`} flexDirection="column">
-              <Text bold>{group === 'main' ? 'Voice' : `${GROUPS[group]} voice`}</Text>
+              <Text weight="bold">{group === 'main' ? 'Voice' : `${GROUPS[group]} voice`}</Text>
               <Box columnGap={1} flexWrap="wrap">
                 {options.map(v => (
                   <Button key={`${group}-${v}`} label={voiceName(v, true)} variant={pick(v === chosen)} onPress={() => setVoice($, group, v)} />
@@ -1475,13 +1557,13 @@ export const register: Register = (on, options) => {
           ))}
         </Box>
         <Box columnGap={1}>
-          <Text bold>Speed</Text>
+          <Text weight="bold">Speed</Text>
           <Button key="slower" label="−" onPress={() => setSpeed($, s.speed - SPEED_STEP)} />
           <Text>{s.speed}×</Text>
           <Button key="faster" label="+" onPress={() => setSpeed($, s.speed + SPEED_STEP)} />
         </Box>
         <Box columnGap={1}>
-          <Text bold>Volume</Text>
+          <Text weight="bold">Volume</Text>
           <Button key="quieter" label="−" onPress={() => setVolume($, s.volume - VOLUME_STEP)} />
           <Text>{s.volume}%</Text>
           <Button key="louder" label="+" onPress={() => setVolume($, s.volume + VOLUME_STEP)} />
@@ -1489,7 +1571,7 @@ export const register: Register = (on, options) => {
         {info?.canDuck
           ? [
               <Box key="duck" columnGap={1}>
-                <Text bold>Lower other apps while reading</Text>
+                <Text weight="bold">Lower other apps while reading</Text>
                 {DUCK_LEVELS.map(v => (
                   <Button key={`duck-${v}`} label={v === 'off' ? 'off' : `to ${v}`} variant={pick(s.duckOthers === v)} onPress={() => setDuck($, v)} />
                 ))}
@@ -1497,26 +1579,26 @@ export const register: Register = (on, options) => {
             ]
           : []}
         <Box columnGap={1}>
-          <Text bold>Auto-read replies</Text>
+          <Text weight="bold">Auto-read replies</Text>
           {['off', 'final', 'all'].map(v => (
             <Button key={`replies-${v}`} label={v} variant={pick(s.autoReadReplies === v)} onPress={() => setSettings($, { autoReadReplies: v })} />
           ))}
         </Box>
         <Box columnGap={1}>
-          <Text bold>Auto-read my messages</Text>
+          <Text weight="bold">Auto-read my messages</Text>
           {(['off', 'on'] as const).map(v => (
             <Button key={`mine-${v}`} label={v} variant={pick(s.autoReadMine === (v === 'on'))} onPress={() => setSettings($, { autoReadMine: v === 'on' })} />
           ))}
         </Box>
         <Box columnGap={1}>
-          <Text bold>Read thinking updates</Text>
+          <Text weight="bold">Read thinking updates</Text>
           {(['off', 'on'] as const).map(v => (
             <Button key={`thinking-${v}`} label={v} variant={pick(s.readThinking === (v === 'on'))} onPress={() => setSettings($, { readThinking: v === 'on' })} />
           ))}
           <Text dimColor>with auto-read all</Text>
         </Box>
         <Box columnGap={1}>
-          <Text bold>Say numbers and symbols as words</Text>
+          <Text weight="bold">Say numbers and symbols as words</Text>
           {(['off', 'on'] as const).map(v => (
             <Button key={`words-${v}`} label={v} variant={pick(s.rewriteForSpeech === (v === 'on'))} onPress={() => setSettings($, { rewriteForSpeech: v === 'on' })} />
           ))}
@@ -1525,7 +1607,7 @@ export const register: Register = (on, options) => {
           Optional, off by default. When on, each message is sent once to Claude Haiku through this session before it is read, to learn how to say its numbers, versions and symbols. That uses a little of your Claude usage and adds a second or two before reading starts. Speech itself is still made on this machine.
         </Text>
         <Box columnGap={1}>
-          <Text bold>Player</Text>
+          <Text weight="bold">Player</Text>
           {['band', 'hint', 'message', 'band+message'].map(v => (
             <Button key={`player-${v}`} label={v} variant={pick(playerAt() === v)} onPress={() => $.config.set({ key: 'read-along.player', value: v })} />
           ))}
