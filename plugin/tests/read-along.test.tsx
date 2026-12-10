@@ -811,9 +811,15 @@ test('only a permission prompt is said; it queues, and is withdrawn once the pro
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await settle()
   expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'Claude is waiting for your permission.', 'queue']])
+  const key = String(sent[0]?.[1].key)
+  expect(key).toMatch(/^notice:waiting:\w+:1$/) // its own key: the service is shared by every session
   await $.session.state({ status: 'busy' })
   await settle()
-  expect(sent.at(-1)).toEqual(['control', { action: 'drop', key: 'notice:waiting' }])
+  expect(sent.at(-1)).toEqual(['control', { action: 'drop', key }])
+  // The next prompt's notice has another key, so withdrawing one never takes the other.
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await settle()
+  expect(String(sent.at(-1)?.[1].key)).toMatch(/^notice:waiting:\w+:2$/)
 })
 
 test('with the player under the message, each button is drawn once', { options: { player: 'band+message' } }, async ($, on) => {
@@ -829,6 +835,15 @@ test('a code block under the list item being read stays one block', async () => 
   // Tildes fence code too, and a longer fence holds a shorter one.
   expect(splitAfter('\n  ~~~\n  a\n\n  b\n  ~~~\nrest').parts).toEqual([{ indent: 2, text: '~~~\na\n\nb\n~~~', gap: 0 }])
   expect(splitAfter('\n  ````md\n  ```\n  x\n  ```\n  ````\nrest').parts.length).toBe(1)
+  // A block under a deeper item stays with it, even where its code starts at the margin.
+  const nested = splitAfter('\n  - inner\n    ```\ncol0 code\n    ```\n- next')
+  expect(nested.parts).toEqual([{ indent: 2, text: '- inner\n  ```\ncol0 code\n  ```', gap: 0 }])
+  expect(nested.rest).toBe('- next')
+})
+
+test('looks: a gradient paints a joined emoji as one character', { options: { highlight: 'sunset' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'A family 👨‍👩‍👧 here. Next.', 'A family 👨‍👩‍👧 here.', 'zwj')
+  expect(drawn).toContain('"children":["👨‍👩‍👧"]')
 })
 
 test('looks: with the rest dimmed, a line of pipes inside a code block stays code', { options: { dimRest: true } }, async ($, on) => {

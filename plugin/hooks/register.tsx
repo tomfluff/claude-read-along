@@ -191,7 +191,10 @@ async function checkBand($: $) {
 let wasAsking = false
 /** The notice said for the prompt that is open, while it may still be waiting its turn to be heard. */
 let waitingNotice: Promise<unknown> | undefined
-const WAITING = 'notice:waiting'
+/** A key per notice: the service is shared by every session, and withdrawing one must not take another's. */
+const WAITING = `notice:waiting:${Math.random().toString(36).slice(2, 8)}`
+let waitingCount = 0
+let waitingKey = ''
 
 let socketPath = ''
 let isEnsured = false
@@ -963,10 +966,10 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
     const indent = indentOf(lines[i] ?? '')
     if (indent === 0) return { parts, rest: lines.slice(i).join('\n'), restGap: blanks ? 1 : 0 }
     // The item and the lines under it: deeper ones, blank ones before deeper
-    // ones, and every line of a code block it opens, whatever their indent.
+    // ones, and every line of a code block begun under it, whatever its indent.
     let j = i + 1
     while (j < lines.length) {
-      if (isCode[j] && isCode[j - 1] && isCode[i]) {
+      if (isCode[j] && isCode[j] === isCode[j - 1]) {
         j++
         continue
       }
@@ -986,20 +989,23 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
 }
 
 /**
- * Which lines are inside a fenced code block, the fences' own lines included:
- * backticks or tildes at any indent, closed by a run of the same mark at
- * least as long as the one that opened it (so four backticks can hold three).
+ * For each line, the fenced code block it is in (the first is 1, the fences'
+ * own lines included) or 0 outside one: backticks or tildes at any indent,
+ * closed by a run of the same mark at least as long as the one that opened
+ * it (so four backticks can hold three).
  */
-export function fencedLines(lines: string[]): boolean[] {
+export function fencedLines(lines: string[]): number[] {
   let open: { mark: string; length: number } | undefined
+  let block = 0
   return lines.map(line => {
     const run = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
     if (!open) {
-      if (run?.[1]) open = { mark: run[1].charAt(0), length: run[1].length }
-      return !!run
+      if (!run?.[1]) return 0
+      open = { mark: run[1].charAt(0), length: run[1].length }
+      return ++block
     }
     if (run?.[1] && run[1].charAt(0) === open.mark && run[1].length >= open.length && !/\S/.test(run[2] ?? '')) open = undefined
-    return true
+    return block
   })
 }
 
@@ -1026,7 +1032,7 @@ function paintRuns({ Text, Link }: Ui, runs: InlineRun[], look: ReadLook, t: (k:
       <Text {...own}>{r.text}</Text>
     ) : look.paint.gradient ? (
       <Text {...own}>
-        {[...r.text].map(ch => (
+        {graphemes(r.text).map(ch => (
           <Text {...paintAt(look.paint, t(k++))}>{ch}</Text>
         ))}
       </Text>
@@ -1089,7 +1095,7 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
   const depth = heading?.[1]?.length ?? 0
   const lineStyle = depth === 1 ? { weight: 'bold' as const, italic: true, underline: true } : depth > 1 ? { weight: 'bold' as const } : quote ? { italic: true } : {}
   const runs = inlineRuns(raw, lineStart + skipped, lineEnd, at)
-  const readCount = runs.filter(r => r.isRead).reduce((n, r) => n + [...r.text].length, 0)
+  const readCount = runs.filter(r => r.isRead).reduce((n, r) => n + graphemes(r.text).length, 0)
   const pieces = paintRuns(ui, runs, look, k => (readCount > 1 ? k / (readCount - 1) : 0))
 
   // The marker in a column of its own, so a wrapped line hangs under the
@@ -1743,7 +1749,7 @@ export const register: Register = (on, options) => {
     // What the command says is for the person: it stays out of what the model
     // reads, but for the doctor's report and the setup, which Claude helps with.
     return verb === 'doctor' || verb === 'setup' ? answer : { ...answer, isTextDisplayOnly: true as const }
-  }).catch(($, e, next) => ({ text: `Read-along: ${next.error.message || 'that failed'}. Try /read-along doctor.` }))
+  }).catch(($, e, next) => ({ text: `Read-along: ${next.error.message || 'that failed'}. Try /read-along doctor.`, isTextDisplayOnly: true as const }))
 
   // ------------------------------------------------------------ drawing
 
@@ -1762,12 +1768,16 @@ export const register: Register = (on, options) => {
   // for it already.
   on('session.state', async ($, e, next) => {
     const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
-    if (isAsking && !wasAsking && (await settings($)).sayWaiting) waitingNotice = speak($, 'Claude is waiting for your permission.', WAITING, 'notice', 'queue')
+    if (isAsking && !wasAsking && (await settings($)).sayWaiting) {
+      waitingKey = `${WAITING}:${++waitingCount}`
+      waitingNotice = speak($, 'Claude is waiting for your permission.', waitingKey, 'notice', 'queue')
+    }
     // Answered: a notice still queued behind a read is no longer true, so it is withdrawn.
     if (!isAsking && wasAsking && waitingNotice) {
       const said = waitingNotice
+      const key = waitingKey
       waitingNotice = undefined
-      void said.then(() => call($, '/control', { action: 'drop', key: WAITING })).then(status => show($, status), () => undefined)
+      void said.then(() => call($, '/control', { action: 'drop', key })).then(status => show($, status), () => undefined)
     }
     wasAsking = isAsking
     return next(e)
@@ -1936,7 +1946,7 @@ function highlightRows($: $, e: RenderInput<'Pane'>): RenderElement {
   const from = SAMPLE.indexOf('The sentence being')
   const to = SAMPLE.indexOf(' The next')
   const runs = inlineRuns(SAMPLE, 0, SAMPLE.length, { start: from, end: to })
-  const count = runs.filter(r => r.isRead).reduce((n, r) => n + [...r.text].length, 0)
+  const count = runs.filter(r => r.isRead).reduce((n, r) => n + graphemes(r.text).length, 0)
   const frame = boxFrame(look)
   return (
     <Box key="look" flexDirection="column">

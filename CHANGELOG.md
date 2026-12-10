@@ -40,8 +40,8 @@
   opens, after anything being read. If you answer before its turn comes, it
   is not said.
 - `/read-along stop`, `pause` and the rest run at once when typed while
-  Claude is answering, and what the command prints stays out of what Claude
-  reads (but for `doctor` and `setup`).
+  Claude is answering. What the command prints between turns stays out of
+  what Claude reads (but for `doctor` and `setup`).
 - Fixed: two quick presses on faster, slower or the volume counted once;
   with the player under the message and the hover buttons, a press was
   refused because each button was drawn twice; a custom highlight colour

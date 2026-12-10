@@ -65,6 +65,7 @@ GAP = b"\0\0" * int(RATE * 0.12)  # breath between sentences
 # A fenced code block: backticks or tildes, at any indent (inside a list item
 # too), closed by a run of the same marks at least as long as the one that opened it.
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[`~]*[ \t]*$", re.S | re.M)
+FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*$", re.M)  # a fence's own line, for when the code is read
 LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 URL = re.compile(r"https?://\S+")
 INLINE_CODE = re.compile(r"`([^`]+)`")
@@ -75,7 +76,7 @@ SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+|(?<=[。！？])")
 def speakable(text: str, read_code: bool) -> str:
     """Markdown as a listener wants to hear it."""
     if read_code:
-        text = re.sub(r"^```.*$", "", text, flags=re.M)
+        text = FENCE_LINE.sub("", text)
     else:
         text = FENCE.sub("\n(Code block.)\n", text)
     out = []
@@ -571,6 +572,7 @@ class Player:
                 # true); if it is the one being read, that ends too.
                 self.queue = [queued for queued in self.queue if queued.key != req.get("key")]
                 if job and job.key == req.get("key"):
+                    self.run_token += 1  # a run still making it must not go on to play it
                     self._finish_locked()
             elif not job:
                 pass
@@ -820,6 +822,15 @@ def stop(path):
         pass
 
 
+def unlink_own(path, inode):
+    """Removes the socket at `path` if it is still the one this service bound."""
+    try:
+        if os.stat(path).st_ino == inode:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
 def serve(path, idle_exit):
     if os.path.exists(path):
         if alive(path):
@@ -851,11 +862,7 @@ def serve(path, idle_exit):
         # newer service has taken it: closing the player can take seconds, and
         # the service replacing this one binds the same path meanwhile.
         server.server_close()
-        try:
-            if os.stat(path).st_ino == own:
-                os.unlink(path)
-        except OSError:
-            pass
+        unlink_own(path, own)
         player.close()
 
 

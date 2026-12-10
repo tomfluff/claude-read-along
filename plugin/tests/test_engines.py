@@ -187,6 +187,9 @@ class Text(unittest.TestCase):
         self.assertEqual(speakd.split_sentences(speakd.speakable(tildes, False)), ["Before.", "(Code block.)", "After."])
         nested = "Before.\n\n````md\n```\ninner\n```\n````\n\nAfter."
         self.assertEqual(speakd.split_sentences(speakd.speakable(nested, False)), ["Before.", "(Code block.)", "After."])
+        # With "read code" on, the code is said and the fences' own lines are not.
+        self.assertEqual(speakd.split_sentences(speakd.speakable(indented + "\n\n~~~py\nx = 1\n~~~", True)),
+                         ["Run the installer:", "npm install", "Done.", "x = 1"])
 
     def test_a_reads_speed_and_volume_stay_in_range(self):
         job = speakd.Job({"text": "Hi.", "speed": -3, "volume": 1e9})
@@ -286,6 +289,27 @@ class Making(unittest.TestCase):
         p.control({"action": "drop", "key": "notice:waiting"})
         self.assertIs(p.job, now)  # what is being read goes on
         self.assertEqual(p.queue, [after])
+
+    def test_a_read_withdrawn_while_it_is_being_made_is_not_said(self):
+        p = self.player()
+        p.job, p.state = speakd.Job({"text": "Claude is waiting.", "key": "notice:waiting:1"}), "loading"
+        token = p.run_token
+        p.control({"action": "drop", "key": "notice:waiting:1"})
+        self.assertEqual((p.job, p.state), (None, "idle"))
+        self.assertNotEqual(p.run_token, token)  # the run that was making it stops before it plays
+
+    def test_a_service_leaves_a_newer_ones_socket_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.sock")
+            open(path, "w").close()
+            own = os.stat(path).st_ino
+            os.rename(path, path + ".old")  # keep the first one's inode in use
+            open(path, "w").close()  # a newer service bound the same path
+            speakd.unlink_own(path, own)
+            self.assertTrue(os.path.exists(path))
+            speakd.unlink_own(path, os.stat(path).st_ino)
+            self.assertFalse(os.path.exists(path))
+            speakd.unlink_own(path, own)  # already gone: nothing to do, no error
 
 
 class Ensure(unittest.TestCase):
