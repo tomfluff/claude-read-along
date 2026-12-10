@@ -4,7 +4,10 @@
 """
 
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import wave
@@ -173,6 +176,26 @@ class Text(unittest.TestCase):
         self.assertEqual(speakd.speakable("- [x] Read a table.\n- [ ] Try Japanese.", read_code=False),
                          "Read a table.\nTry Japanese.")
 
+    def test_square_brackets_that_open_a_plain_line_are_kept(self):
+        self.assertEqual(speakd.speakable("[x] is the horizontal coordinate.", False), "[x] is the horizontal coordinate.")
+        self.assertEqual(speakd.speakable("> [x] marks a finished task.", False), "[x] marks a finished task.")
+
+    def test_code_fences_of_any_kind_are_left_out(self):
+        indented = "1. Run the installer:\n\n   ```bash\n   npm install\n   ```\n\n2. Done."
+        self.assertEqual(speakd.split_sentences(speakd.speakable(indented, False)), ["Run the installer:", "(Code block.)", "Done."])
+        tildes = "Before.\n\n~~~\ncode in tildes\n~~~\n\nAfter."
+        self.assertEqual(speakd.split_sentences(speakd.speakable(tildes, False)), ["Before.", "(Code block.)", "After."])
+        nested = "Before.\n\n````md\n```\ninner\n```\n````\n\nAfter."
+        self.assertEqual(speakd.split_sentences(speakd.speakable(nested, False)), ["Before.", "(Code block.)", "After."])
+
+    def test_a_reads_speed_and_volume_stay_in_range(self):
+        job = speakd.Job({"text": "Hi.", "speed": -3, "volume": 1e9})
+        self.assertEqual((job.speed, job.volume), (0.5, 2.0))
+        job = speakd.Job({"text": "Hi.", "speed": 99, "volume": -1})
+        self.assertEqual((job.speed, job.volume), (4.0, 0.0))
+        job = speakd.Job({"text": "Hi.", "speed": "fast", "volume": float("nan")})
+        self.assertEqual((job.speed, job.volume), (1.0, 1.0))
+
     def test_say_swaps_written_forms_for_spoken_ones(self):
         pairs = speakd.say_pairs([["0.9", "zero point nine"], ["v0.9.1", "version zero point nine point one"],
                                   ["", "x"], ["a"], [1, 2], ["%", "percent"]])
@@ -253,6 +276,38 @@ class Making(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(p.engines.made, ["First.", "Second."])
+
+    def test_a_queued_read_is_withdrawn_by_its_key(self):
+        p = self.player()
+        now = speakd.Job({"text": "Now."})
+        notice = speakd.Job({"text": "Claude is waiting.", "key": "notice:waiting"})
+        after = speakd.Job({"text": "After.", "key": "a1"})
+        p.job, p.state, p.queue = now, "paused", [notice, after]
+        p.control({"action": "drop", "key": "notice:waiting"})
+        self.assertIs(p.job, now)  # what is being read goes on
+        self.assertEqual(p.queue, [after])
+
+
+class Ensure(unittest.TestCase):
+    def test_ensure_replaces_a_service_started_from_another_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = os.path.join(tmp, "bin"), os.path.join(tmp, "service")
+            for folder in (old, new):  # the same files and mtimes: only the folder differs
+                shutil.copytree(os.path.dirname(speakd.__file__), folder, ignore=shutil.ignore_patterns("__pycache__"))
+            sock = os.path.join(tmp, "s.sock")
+
+            def run(folder, verb):
+                return subprocess.run([sys.executable, "-I", os.path.join(folder, "speakd.py"), verb, "--socket", sock,
+                                       "--log", os.path.join(tmp, "log")], capture_output=True, text=True, timeout=60).stdout.strip()
+            try:
+                self.assertEqual(run(old, "--ensure"), "started")
+                first = speakd.ping(sock)["pid"]
+                self.assertEqual(run(old, "--ensure"), "running")  # the same copy is kept
+                self.assertEqual(run(new, "--ensure"), "started")  # another folder's is replaced
+                self.assertNotEqual(speakd.ping(sock)["pid"], first)
+                self.assertTrue(os.path.exists(sock))  # the old one left the new one's socket alone
+            finally:
+                run(new, "--stop")
 
 
 if __name__ == "__main__":

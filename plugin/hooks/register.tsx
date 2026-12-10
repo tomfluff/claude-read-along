@@ -99,8 +99,8 @@ const favourites = () => parseVoices(str('voices', 'auto'))
 
 const defaults = (): ReadAlongSettings => ({
   voices: Object.fromEntries(Object.entries(favourites()).map(([g, list]) => [g, list[0] ?? 'auto'])),
-  speed: num('speed', 1.25),
-  volume: num('volume', 100),
+  speed: speedIn(num('speed', 1.25)), // in range whatever was typed in /config
+  volume: volumeIn(num('volume', 100)),
   duckOthers: str('duckOthers', 'off'),
   autoReadReplies: str('autoReadReplies', 'off'),
   autoReadMine: bool('autoReadMine', false),
@@ -189,6 +189,9 @@ async function checkBand($: $) {
 
 /** Whether the session was waiting on a permission prompt when last told (sayWaiting). */
 let wasAsking = false
+/** The notice said for the prompt that is open, while it may still be waiting its turn to be heard. */
+let waitingNotice: Promise<unknown> | undefined
+const WAITING = 'notice:waiting'
 
 let socketPath = ''
 let isEnsured = false
@@ -230,16 +233,36 @@ async function call<T = ReadAlongStatus>($: $, path: string, body?: unknown): Pr
   }
 }
 
+/** Whether `key` is the object's own: `in` also finds `constructor` and the rest of every object. */
+const hasOwn = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key)
+/** Speed and volume as the player takes them. */
+const speedIn = (speed: number) => Math.round(Math.max(0.5, Math.min(4, speed)) * 100) / 100
+const volumeIn = (volume: number) => Math.round(Math.max(0, Math.min(200, volume)))
+/** The values a choice may hold, beyond its type. */
+const IN_RANGE: Record<string, (v: unknown) => boolean> = {
+  speed: v => typeof v === 'number' && v >= 0.5 && v <= 4,
+  volume: v => typeof v === 'number' && v >= 0 && v <= 200,
+  duckOthers: v => typeof v === 'string' && /^(off|\d{1,3}%)$/.test(v),
+  autoReadReplies: v => typeof v === 'string' && ['off', 'final', 'all'].includes(v),
+}
+
 /**
- * Of this session's choices, those still settings and of their default's type:
- * they come back from the transcript on a resume, and anyone can edit that file.
+ * Of this session's choices, those still settings, of their default's type
+ * and in its range: they come back from the transcript on a resume, and
+ * anyone can edit that file.
  */
 export function knownChoices(stored: unknown, base: ReadAlongSettings): Partial<ReadAlongSettings> {
-  if (!stored || typeof stored !== 'object') return {}
-  const isVoices = (v: unknown) => !!v && typeof v === 'object' && Object.values(v).every(x => typeof x === 'string')
-  return Object.fromEntries(
-    Object.entries(stored).filter(([k, v]) => k in base && typeof v === typeof base[k as keyof ReadAlongSettings] && (k !== 'voices' || isVoices(v))),
-  ) as Partial<ReadAlongSettings>
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
+  const kept: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(stored)) {
+    if (!hasOwn(base, k)) continue
+    if (k === 'voices') {
+      // A voice for a known group alone, by a name of a sane length.
+      const voices = v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v).filter(([g, name]) => hasOwn(GROUPS, g) && typeof name === 'string' && name.length <= 120) : []
+      if (voices.length) kept.voices = Object.fromEntries(voices)
+    } else if (typeof v === typeof base[k as keyof ReadAlongSettings] && (!hasOwn(IN_RANGE, k) || IN_RANGE[k]?.(v))) kept[k] = v
+  }
+  return kept as Partial<ReadAlongSettings>
 }
 
 async function settings($: $): Promise<ReadAlongSettings> {
@@ -314,12 +337,16 @@ function poll() {
   isActive = true
 }
 
+let isTicking = false
 async function tick($: $) {
   ticks += 1
-  await checkBand($)
-  if (!isActive && ticks % 8 !== 0) return
+  // The clock doesn't wait for a tick to end: a slow one is left to finish alone.
+  if (isTicking) return
+  isTicking = true
   try {
-    const res = await $.http.fetch('http://speakd/status', { socketPath: await sock($) })
+    await checkBand($)
+    if (!isActive && ticks % 8 !== 0) return
+    const res = await $.http.fetch('http://speakd/status', { socketPath: await sock($), timeoutMs: 2000 })
     const status = JSON.parse(res.text) as ReadAlongStatus
     await show($, status)
     isActive = !(status.state === 'idle' && !status.queue)
@@ -327,6 +354,8 @@ async function tick($: $) {
     isActive = false
     if ((await read($, now)) !== null) await update($, now, () => null)
     if ((await read($, cursor)) !== null) await update($, cursor, () => null)
+  } finally {
+    isTicking = false
   }
 }
 
@@ -415,15 +444,33 @@ async function control($: $, action: string) {
   }
 }
 
-async function setSpeed($: $, speed: number) {
-  speed = Math.round(Math.max(0.5, Math.min(4, speed)) * 100) / 100
-  await setSettings($, { speed })
+/**
+ * Writes the speed or the volume, worked out from the choice in force when the
+ * write lands: a button passes its step, never a figure it read while it was
+ * drawn, so two presses before a redraw both count.
+ */
+async function changeNumber($: $, key: 'speed' | 'volume', next: (from: number) => number) {
+  const base = defaults()
+  let value = base[key]
+  await update(
+    $,
+    current,
+    s => {
+      value = next(knownChoices(s, base)[key] ?? base[key])
+      return { ...(s ?? {}), [key]: value }
+    },
+    { lasts: 'transcript' },
+  )
+  return value
+}
+
+async function setSpeed($: $, to: number | { by: number }) {
+  const speed = await changeNumber($, 'speed', from => speedIn(typeof to === 'number' ? to : from + to.by))
   if (await read($, now)) await show($, await call($, '/set', { speed }))
 }
 
-async function setVolume($: $, volume: number) {
-  volume = Math.round(Math.max(0, Math.min(200, volume)))
-  await setSettings($, { volume })
+async function setVolume($: $, to: number | { by: number }) {
+  const volume = await changeNumber($, 'volume', from => volumeIn(typeof to === 'number' ? to : from + to.by))
   if (await read($, now)) await show($, await call($, '/set', { volume: volume / 100 }))
 }
 
@@ -437,7 +484,9 @@ async function setDuck($: $, duckOthers: string) {
  * \`$.command.run\` never reaches its own command.run hook.
  */
 async function readLast($: $) {
-  const last = (await $.session.messages()).filter(m => m.role === 'assistant' && m.text.trim()).pop()
+  const newest = (messages: unknown) => (Array.isArray(messages) ? (messages as { role: string; text: string }[]) : []).filter(m => m.role === 'assistant' && m.text.trim()).pop()
+  // A read of the whole transcript costs with its length: look in the newest first.
+  const last = newest(await $.session.messages({ last: 20 })) ?? newest(await $.session.messages())
   if (last) await speak($, last.text, messageKey('a', last.text), 'reply', 'now')
   return last !== undefined
 }
@@ -451,9 +500,9 @@ async function nextVoice($: $) {
 }
 
 async function setVoice($: $, group: string, voice: string) {
-  const s = await settings($)
-  const voices = { ...s.voices, [group]: voice }
-  await setSettings($, { voices })
+  // Over the voices chosen in this session, not the defaults merged in: those
+  // would be kept with the conversation and outrank a default saved later.
+  await update($, current, s => ({ ...(s ?? {}), voices: { ...(knownChoices(s, defaults()).voices ?? {}), [group]: voice } }), { lasts: 'transcript' })
   if (await read($, now)) await show($, await call($, '/set', { voices: { [group]: voice } }))
 }
 
@@ -480,7 +529,12 @@ async function saveDefaults($: $) {
     const { deny } = await $.config.set({ key: `read-along.${field}`, value })
     if (deny) refused.push(`${field} (${deny})`)
   }
-  return refused.length ? `Not saved: ${refused.join(', ')}` : 'Saved as the defaults for new sessions.'
+  if (refused.length) return `Not saved: ${refused.join(', ')}`
+  // The defaults now say what this session chose, so it keeps nothing of its
+  // own: kept with the conversation, the choices would outrank a default
+  // changed later, on every resume.
+  await update($, current, () => null, { lasts: 'transcript' })
+  return 'Saved as the defaults for new sessions.'
 }
 
 /** This session's choices back to the saved defaults; a read in progress takes them at once. */
@@ -634,7 +688,7 @@ const words = (text: string, skip: [number, number][] = []) =>
 /** Where the sentence being heard sits in the message's markdown, if it can be found. */
 const findSentence = (raw: string, sentence: string) => {
   // Link targets, web addresses and a task's checkbox are never heard.
-  const skip = [...raw.matchAll(/\]\([^)]*\)|https?:\/\/\S+|^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/gm)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number])
+  const skip = [...raw.matchAll(/\]\([^)]*\)|https?:\/\/\S+|^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\]/gm)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number])
   const rawWords = words(raw, skip)
   const target = words(sentence).map(w => w.word)
   if (target.join('').length < 2) return undefined
@@ -677,7 +731,7 @@ export const markSentence = (raw: string, sentence: string) => {
  * knows where it sits in the message, so the highlight covers just the
  * sentence heard.
  */
-export type InlineStyle = { bold?: true; italic?: true; strikethrough?: true; underline?: true; code?: true; link?: true }
+export type InlineStyle = { bold?: true; italic?: true; strikethrough?: true; code?: true; link?: true }
 /**
  * A run's style as Text props, in the colours Claude Code's Markdown uses
  * (read off its drawing in 2.1.339): inline code in the theme's `permission`,
@@ -767,6 +821,8 @@ export type Paint = {
   underline?: true
   weight?: 'bold'
   gradient?: string[]
+  /** A gradient whose ends want different text: each character takes the one that reads on its own colour. */
+  hasTextPerColour?: true
 }
 
 /**
@@ -793,8 +849,23 @@ const rgbOf = (color: string): [number, number, number] | undefined => {
   return [0, 2, 4].map(k => parseInt(hex.slice(k, k + 2), 16)) as [number, number, number]
 }
 const hexOf = (rgb: number[]) => `#${rgb.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('')}`
-/** Dark text on a light colour, light on a dark one. */
-const textFor = (rgb: number[]) => (0.2126 * (rgb[0] ?? 0) + 0.7152 * (rgb[1] ?? 0) + 0.0722 * (rgb[2] ?? 0) > 140 ? '#1a1a1a' : '#ffffff')
+/** A colour's relative luminance, 0 to 1, as WCAG defines it. */
+const luminance = (rgb: number[]) => {
+  const [r = 0, g = 0, b = 0] = rgb.map(v => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const DARK_TEXT = '#1a1a1a'
+const LIGHT_TEXT = '#ffffff'
+/**
+ * Dark or light text, whichever contrasts more with the colour by WCAG's
+ * ratio. A cut-off on brightness alone gave white on mid-tones such as
+ * #ff5f6d (3:1, where dark text is 5.9:1); the better of the two is never
+ * under 4.1:1.
+ */
+const textFor = (rgb: number[]) => {
+  const l = luminance(rgb)
+  return (l + 0.05) / (luminance([26, 26, 26]) + 0.05) >= 1.05 / (l + 0.05) ? DARK_TEXT : LIGHT_TEXT
+}
 
 /**
  * The `highlight` setting as a Paint. A name from HIGHLIGHTS; `reverse`, which
@@ -803,23 +874,31 @@ const textFor = (rgb: number[]) => (0.2126 * (rgb[0] ?? 0) + 0.7152 * (rgb[1] ??
  * theme colour's name or a raw one, optionally with a text colour after a
  * slash (`#7d1010/#ffffff`). Hex colours joined by `>` make a gradient
  * (`#ff5f6d>#ffc371`). A hex background without a text colour gets dark or
- * light text, whichever reads on it.
+ * light text, whichever reads better on it; a value with no colour in it is
+ * the default look.
  */
 export function parseHighlight(value: string): Paint {
   const v = value.trim()
-  const named = HIGHLIGHTS[v.toLowerCase()]
-  const spec = named ?? v
+  const key = v.toLowerCase()
+  const spec = hasOwn(HIGHLIGHTS, key) ? (HIGHLIGHTS[key] ?? v) : v
   if (!spec || spec === 'reverse') return { inverse: true }
   if (spec === 'underline') return { underline: true, color: 'suggestion' }
   if (spec === 'bold') return { weight: 'bold', color: 'claude' }
   const [bg = '', fg = ''] = spec.split('/').map(s => s.trim())
   const stops = bg.split('>').map(s => s.trim()).filter(Boolean)
+  // Nothing to paint with (`/`, `>`, `/#fff`): the default look, since a
+  // drawing with an empty colour is refused whole.
+  const first = stops[0]
+  if (!first) return { inverse: true }
   const rgbs = stops.map(rgbOf)
-  const known = rgbs.every(Boolean) ? (rgbs as number[][]) : undefined
-  const mean = known && [0, 1, 2].map(k => known.reduce((a, c) => a + (c[k] ?? 0), 0) / known.length)
-  const text = fg ? { color: fg } : mean ? { color: textFor(mean) } : {}
-  if (stops.length > 1 && known) return { gradient: stops, ...text }
-  return { backgroundColor: stops[0] ?? bg, ...text }
+  if (stops.length > 1 && rgbs.every(Boolean)) {
+    if (fg) return { gradient: stops, color: fg }
+    const texts = [...new Set((rgbs as number[][]).map(textFor))]
+    return texts.length === 1 && texts[0] ? { gradient: stops, color: texts[0] } : { gradient: stops, hasTextPerColour: true }
+  }
+  // One colour (of stops that can't be mixed, the first): a hex one gets its text.
+  const rgb = rgbOf(first)
+  return { backgroundColor: first, ...(fg ? { color: fg } : rgb ? { color: textFor(rgb) } : {}) }
 }
 
 /** A gradient's colour at `t`, 0 to 1, mixed between its nearest two stops. */
@@ -834,7 +913,12 @@ export function gradientAt(stops: string[], t: number): string {
 }
 
 /** The Paint as Text props at `t` along the sentence, 0 to 1. */
-export const paintAt = ({ gradient, ...rest }: Paint, t: number) => (gradient ? { ...rest, backgroundColor: gradientAt(gradient, t) } : rest)
+export const paintAt = ({ gradient, hasTextPerColour, ...rest }: Paint, t: number) => {
+  if (!gradient) return rest
+  const backgroundColor = gradientAt(gradient, t)
+  const rgb = hasTextPerColour ? rgbOf(backgroundColor) : undefined
+  return { ...rest, backgroundColor, ...(rgb ? { color: textFor(rgb) } : {}) }
+}
 
 /** The colour a mark beside the line takes: the highlight's own. */
 const accentOf = (p: Paint) => p.gradient?.[0] ?? p.backgroundColor ?? (p.inverse ? 'text' : p.color) ?? 'suggestion'
@@ -867,6 +951,7 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
     return l.slice(k)
   }
   const parts: { indent: number; text: string; gap: number }[] = []
+  const isCode = fencedLines(lines)
   let i = 0
   for (;;) {
     let blanks = 0
@@ -877,9 +962,14 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
     if (i >= lines.length) return { parts, rest: '', restGap: 0 }
     const indent = indentOf(lines[i] ?? '')
     if (indent === 0) return { parts, rest: lines.slice(i).join('\n'), restGap: blanks ? 1 : 0 }
-    // The item and the lines under it: deeper ones, and blank ones before deeper ones.
+    // The item and the lines under it: deeper ones, blank ones before deeper
+    // ones, and every line of a code block it opens, whatever their indent.
     let j = i + 1
     while (j < lines.length) {
+      if (isCode[j] && isCode[j - 1] && isCode[i]) {
+        j++
+        continue
+      }
       if (!blank(lines[j] ?? '')) {
         if (indentOf(lines[j] ?? '') <= indent) break
         j++
@@ -893,6 +983,24 @@ export function splitAfter(text: string): { parts: { indent: number; text: strin
     parts.push({ indent, text: lines.slice(i, j).map(l => dedent(l, indent)).join('\n'), gap: blanks ? 1 : 0 })
     i = j
   }
+}
+
+/**
+ * Which lines are inside a fenced code block, the fences' own lines included:
+ * backticks or tildes at any indent, closed by a run of the same mark at
+ * least as long as the one that opened it (so four backticks can hold three).
+ */
+export function fencedLines(lines: string[]): boolean[] {
+  let open: { mark: string; length: number } | undefined
+  return lines.map(line => {
+    const run = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
+    if (!open) {
+      if (run?.[1]) open = { mark: run[1].charAt(0), length: run[1].length }
+      return !!run
+    }
+    if (run?.[1] && run[1].charAt(0) === open.mark && run[1].length >= open.length && !/\S/.test(run[2] ?? '')) open = undefined
+    return true
+  })
 }
 
 type Ui = Elements[RenderSurface]
@@ -958,8 +1066,8 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
   const lineStart = raw.lastIndexOf('\n', at.start - 1) + 1
   const lineEnd = raw.indexOf('\n', at.end) < 0 ? raw.length : raw.indexOf('\n', at.end)
   const line = raw.slice(lineStart, lineEnd)
-  const fences = (raw.slice(0, lineStart).match(/^\s*```/gm) ?? []).length
-  if (fences % 2 === 1) return undefined
+  const linesBefore = raw.slice(0, lineStart).split('\n').length - 1
+  if (fencedLines(raw.split('\n'))[linesBefore]) return undefined
   if (/^\s*\|/.test(line)) return drawTable($, e, raw, at, lead)
 
   const ui = $.ui.resolve(e)
@@ -1026,12 +1134,29 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
   )
 }
 
-/** Cells a string takes in the terminal: wide CJK and emoji two, marks none. */
+const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
+/**
+ * A string as the characters a person sees: a joined emoji (a family, a flag,
+ * a skin tone) or a letter with its marks is one, never to be split.
+ */
+const graphemes = (text: string): string[] => (segmenter ? Array.from(segmenter.segment(text), g => g.segment) : [...text])
+
+/**
+ * Cells a string takes in the terminal. Wide CJK takes two; so does an emoji,
+ * joined ones as one; a sign that draws as text (© ™ ▶ ⚠) takes one unless
+ * its emoji form is asked for; marks, joiners and direction marks take none.
+ */
 const cellWidth = (text: string) => {
   let w = 0
-  for (const ch of text) {
-    if (/\p{M}/u.test(ch)) continue
-    w += /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]|\p{Extended_Pictographic}/u.test(ch) ? 2 : 1
+  for (const g of graphemes(text)) {
+    if (/\p{Emoji_Presentation}|\uFE0F/u.test(g)) {
+      w += 2
+      continue
+    }
+    for (const ch of g) {
+      if (/[\p{M}\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFE00-\uFE0E\uFEFF]/u.test(ch)) continue
+      w += /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/u.test(ch) ? 2 : 1
+    }
   }
   return w
 }
@@ -1115,8 +1240,8 @@ export function wrapRuns(runs: InlineRun[], width: number): InlineRun[][] {
     gap = undefined
   }
   runs.forEach((r, run) => {
-    for (const ch of r.text) {
-      if (/\s/.test(ch)) {
+    for (const ch of graphemes(r.text)) {
+      if (/^\s+$/.test(ch)) {
         if (word.length) flush()
         gap = { ch: ' ', run, w: 1 }
       } else word.push({ ch, run, w: cellWidth(ch) })
@@ -1284,14 +1409,14 @@ function markdownBlock(ui: Ui, text: string, look: ReadLook, room: number): Rend
   if (!look.dim) return <Markdown text={text} />
   // Split into runs of table lines and the rest, code blocks left whole.
   const blocks: { lines: string[]; isTable: boolean }[] = []
-  let isCode = false
-  for (const line of text.split('\n')) {
-    if (/^\s*```/.test(line)) isCode = !isCode
-    const isTable = !isCode && /^\s*\|/.test(line)
+  const lines = text.split('\n')
+  const isCode = fencedLines(lines)
+  lines.forEach((line, k) => {
+    const isTable = !isCode[k] && /^\s*\|/.test(line)
     const last = blocks[blocks.length - 1]
     if (last && last.isTable === isTable) last.lines.push(line)
     else blocks.push({ lines: [line], isTable })
-  }
+  })
   const parts = blocks.flatMap(b => {
     const table = b.isTable ? layoutTable(b.lines, -1) : undefined
     const widths = table && fitColumns(table, room)
@@ -1346,18 +1471,23 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
       <Button key={`${id}-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
       <Button key={`${id}-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
       {isThis ? [<Button key={`${id}-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
-      <Button key={`${id}-slower`} label={btn('slower')} onPress={() => setSpeed($, s.speed - SPEED_STEP)} />
+      <Button key={`${id}-slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />
       <Text dimColor>{s.speed}×</Text>
-      <Button key={`${id}-faster`} label={btn('faster')} onPress={() => setSpeed($, s.speed + SPEED_STEP)} />
+      <Button key={`${id}-faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />
       <Button key={`${id}-voice`} label={voiceName(await mainVoice($, s))} onPress={() => nextVoice($)} />
     </Box>
   )
+
+  // While the row under the message carries the controls, the copies that
+  // show on hover are left out: a surface finds a button by its key, and
+  // refuses a press on one drawn twice.
+  const isUnder = status !== null && showsUnderMessage(e.surface)
 
   // `hover`: the buttons over the message's top-right corner while the pointer
   // is anywhere on the message. They can flash as messages scroll under a
   // resting pointer; `glyph` avoids that by hovering a ♪ alone.
   const overlay =
-    form === 'hover' ? (
+    form === 'hover' && !isUnder ? (
       <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
         {controls}
       </Box>
@@ -1368,13 +1498,17 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
         <Text color={isThis ? 'cyan' : undefined} dimColor={!isThis}>
           {' ♪'}
         </Text>
-        <Box position="absolute" top={0} right={2} display="none" hover={{ display: 'flex' }} backgroundColor="black">
-          {controls}
-        </Box>
+        {isUnder
+          ? []
+          : [
+              <Box position="absolute" top={0} right={2} display="none" hover={{ display: 'flex' }} backgroundColor="black">
+                {controls}
+              </Box>,
+            ]}
       </Box>
     ) : null
 
-  if (status !== null && showsUnderMessage(e.surface)) {
+  if (status !== null && isUnder) {
     const width = Math.max(8, Math.min(24, (e.viewport?.columns ?? 80) - 60))
     const fraction = status.total ? (status.position ?? 0) / status.total : 0
     const progress = (
@@ -1491,8 +1625,8 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
         <Button key="stop" hotkey="s" label={btn('stop')} onPress={() => control($, 'stop')} />
         <Button key="back" hotkey="b" label={btn('back')} onPress={() => control($, 'back')} />
         <Button key="forward" hotkey="n" label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
-        <Button key="slower" label={btn('slower')} onPress={() => setSpeed($, s.speed - SPEED_STEP)} />
-        <Button key="faster" label={btn('faster')} onPress={() => setSpeed($, s.speed + SPEED_STEP)} />
+        <Button key="slower" label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />
+        <Button key="faster" label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />
       </Box>
     </Box>
   )
@@ -1533,6 +1667,7 @@ export const register: Register = (on, options) => {
       name: 'read-along',
       description: 'Read-along: open its settings, or read | stop | pause | speed N | voice NAME | voices | auto … | words on|off | save | reset | doctor | setup | restart | help',
       argumentHint: '[read|stop|pause|speed N|voice NAME|voices|auto …|words on|off|save|reset [defaults]|doctor|setup|restart|help]',
+      immediate: true, // `/read-along stop` typed while Claude answers runs then, not after the turn
     })
     ticker?.cancel()
     ticker = $.clock.every(400, () => tick($))
@@ -1553,7 +1688,8 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     const entered = await next(e)
-    if ((e.origin.kind === 'composer' || e.origin.kind === 'bridge') && (await settings($)).autoReadMine) {
+    const isTyped = (e.origin.kind === 'composer' || e.origin.kind === 'bridge') && e.command === undefined && !e.isMeta
+    if (isTyped && (await settings($)).autoReadMine) {
       await speak($, e.text, messageKey('u', e.text), 'your message', 'now')
     }
     return entered
@@ -1602,95 +1738,12 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'read-along' }, async ($, e) => {
-    const [verb = '', ...rest] = e.args.trim().split(/\s+/).filter(Boolean)
-    const arg = rest.join(' ')
-    switch (verb) {
-      case '':
-      case 'settings':
-        await $.ui.open({ id: PANE, title: 'Read-along' })
-        return { text: 'Read-along settings opened.' }
-      case 'help':
-        return { text: HELP }
-      case 'stop':
-      case 'pause':
-        await control($, verb === 'stop' ? 'stop' : 'toggle')
-        return { text: verb === 'stop' ? 'Stopped.' : 'Paused or resumed.' }
-      case 'read':
-        return { text: (await readLast($)) ? 'Reading the last reply.' : 'No reply to read yet.' }
-      case 'speed': {
-        const speed = Number(arg)
-        if (!Number.isFinite(speed) || speed <= 0) return { text: 'Usage: /read-along speed 1.5' }
-        await setSpeed($, speed)
-        return { text: `Speed ${(await settings($)).speed}×.` }
-      }
-      case 'voice': {
-        // voice NAME sets the main voice; voice ja NAME, voice he NAME set the others.
-        const [first = '', ...more] = rest
-        const group = first in GROUPS ? first : 'main'
-        const voice = (group === first ? more.join(' ') : arg).trim()
-        if (!voice) return { text: 'Usage: /read-along voice kokoro:af_heart, or voice ja kokoro:jf_alpha. /read-along voices lists them.' }
-        await setVoice($, group, voice)
-        return { text: `${GROUPS[group]} voice: ${voiceName(voice, true)}.` }
-      }
-      case 'voices': {
-        await loadVoices($)
-        const all = (await read($, installed)) ?? []
-        if (!all.length) return { text: 'No voices found. /read-along doctor says what to install.' }
-        const info = await read($, machine)
-        const groups = arg && arg in GROUPS ? [arg] : Object.keys(GROUPS)
-        const lines = groups.flatMap(g => {
-          const list = voicesFor(all, g, info)
-          return list.length ? [`${GROUPS[g]} (${g}): ${list.map(v => v.id).join(', ')}`] : []
-        })
-        return { text: lines.join('\n\n') }
-      }
-      case 'auto': {
-        const [what = '', value = ''] = rest
-        if (what === 'replies' && ['off', 'final', 'all'].includes(value)) {
-          await setSettings($, { autoReadReplies: value })
-          return { text: `Auto-read replies: ${value}.` }
-        }
-        if (what === 'mine' && ['on', 'off'].includes(value)) {
-          await setSettings($, { autoReadMine: value === 'on' })
-          return { text: `Auto-read my messages: ${value}.` }
-        }
-        if (what === 'thinking' && ['on', 'off'].includes(value)) {
-          await setSettings($, { readThinking: value === 'on' })
-          return { text: `Read thinking updates: ${value}${value === 'on' && (await settings($)).autoReadReplies !== 'all' ? ' (with auto-read replies set to all)' : ''}.` }
-        }
-        return { text: 'Usage: /read-along auto replies off|final|all, auto mine on|off, or auto thinking on|off' }
-      }
-      case 'words': {
-        if (!['on', 'off'].includes(arg)) return { text: 'Usage: /read-along words on|off' }
-        await setSettings($, { rewriteForSpeech: arg === 'on' })
-        return {
-          text: `Say numbers and symbols as words: ${arg}.${arg === 'on' ? ' Each message read goes to Claude Haiku once, through this session, before it is read.' : ''}`,
-        }
-      }
-      case 'save':
-        return { text: await saveDefaults($) }
-      case 'reset': {
-        const isDefaults = rest[0] === 'defaults'
-        const isConfirmed = rest[isDefaults ? 1 : 0] === 'yes'
-        if (isDefaults) return { text: await resetDefaults($, isConfirmed) }
-        if (!isConfirmed) {
-          return { text: "This puts this session's choices (voices, speed, volume, auto-read) back to your saved defaults.\nTo do it: /read-along reset yes" }
-        }
-        return { text: await resetSession($) }
-      }
-      case 'doctor':
-        return { text: await doctor($) }
-      case 'setup': {
-        const { isFilled } = await $.prompt.fill({ text: SETUP_PROMPT })
-        return { text: isFilled ? 'A request to set up read-along is in the prompt box: press Enter to send it.' : `Ask Claude: "${SETUP_PROMPT}"` }
-      }
-      case 'restart':
-        await restart($)
-        return { text: 'Speech service stopped; it starts again with the next read.' }
-      default:
-        return { text: `Unknown: ${verb}.\n${HELP}` }
-    }
-  })
+    const [verb = ''] = e.args.trim().split(/\s+/).filter(Boolean)
+    const answer = await runCommand($, e.args)
+    // What the command says is for the person: it stays out of what the model
+    // reads, but for the doctor's report and the setup, which Claude helps with.
+    return verb === 'doctor' || verb === 'setup' ? answer : { ...answer, isTextDisplayOnly: true as const }
+  }).catch(($, e, next) => ({ text: `Read-along: ${next.error.message || 'that failed'}. Try /read-along doctor.` }))
 
   // ------------------------------------------------------------ drawing
 
@@ -1698,7 +1751,7 @@ export const register: Register = (on, options) => {
   // ctrl+x p pauses or resumes, ctrl+x s stops. They're taken only while
   // something is read. A key waits on this hook (50 ms at most), so the
   // service is told after the key is taken, not before.
-  on('ui.key', { key: ['ctrl+x p', 'ctrl+x s'] }, async ($, e, next) => {
+  on('ui.key', { key: ['ctrl+x p', 'ctrl+x s'], plugin: '*' }, async ($, e, next) => {
     if ((await read($, now)) === null) return next(e)
     void control($, e.key === 'ctrl+x p' ? 'toggle' : 'stop')
     return {}
@@ -1709,7 +1762,13 @@ export const register: Register = (on, options) => {
   // for it already.
   on('session.state', async ($, e, next) => {
     const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
-    if (isAsking && !wasAsking && (await settings($)).sayWaiting) void speak($, 'Claude is waiting for your permission.', 'notice:waiting', 'notice', 'queue')
+    if (isAsking && !wasAsking && (await settings($)).sayWaiting) waitingNotice = speak($, 'Claude is waiting for your permission.', WAITING, 'notice', 'queue')
+    // Answered: a notice still queued behind a read is no longer true, so it is withdrawn.
+    if (!isAsking && wasAsking && waitingNotice) {
+      const said = waitingNotice
+      waitingNotice = undefined
+      void said.then(() => call($, '/control', { action: 'drop', key: WAITING })).then(status => show($, status), () => undefined)
+    }
     wasAsking = isAsking
     return next(e)
   })
@@ -1763,15 +1822,102 @@ export const register: Register = (on, options) => {
   })
 
   // /read-along with no arguments: the settings, one place for all of them.
-  // An older Claude Code refuses `overflowY`; the .catch draws it without.
-  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => settingsPane($, e, true)).catch(($, e) => settingsPane($, e, false))
+  on('ui.render', { component: 'Pane', requestId: PANE }, settingsPane)
 }
 
-/**
- * The settings pane: the read's state on top, the settings in the middle,
- * which scroll (\`canScroll\`) where the pane is shorter, and the buttons that
- * act at the bottom.
- */
+/** What `/read-along <args>` does and answers. */
+async function runCommand($: $, args: string): Promise<{ text: string }> {
+  const [verb = '', ...rest] = args.trim().split(/\s+/).filter(Boolean)
+  const arg = rest.join(' ')
+  switch (verb) {
+    case '':
+    case 'settings': {
+      const opened = await $.ui.open({ id: PANE, title: 'Read-along' })
+      return { text: opened.isPlaced ? 'Read-along settings opened.' : `The settings pane can't open here (${opened.reason}). The same settings are in /config, and as commands: /read-along help.` }
+    }
+    case 'help':
+      return { text: HELP }
+    case 'stop':
+    case 'pause':
+      await control($, verb === 'stop' ? 'stop' : 'toggle')
+      return { text: verb === 'stop' ? 'Stopped.' : 'Paused or resumed.' }
+    case 'read':
+      return { text: (await readLast($)) ? 'Reading the last reply.' : 'No reply to read yet.' }
+    case 'speed': {
+      const speed = Number(arg)
+      if (!Number.isFinite(speed) || speed <= 0) return { text: 'Usage: /read-along speed 1.5' }
+      await setSpeed($, speed)
+      return { text: `Speed ${(await settings($)).speed}×.` }
+    }
+    case 'voice': {
+      // voice NAME sets the main voice; voice ja NAME, voice he NAME set the others.
+      const [first = '', ...more] = rest
+      const group = hasOwn(GROUPS, first) ? first : 'main'
+      const voice = (group === first ? more.join(' ') : arg).trim()
+      if (!voice) return { text: 'Usage: /read-along voice kokoro:af_heart, or voice ja kokoro:jf_alpha. /read-along voices lists them.' }
+      await setVoice($, group, voice)
+      return { text: `${GROUPS[group]} voice: ${voiceName(voice, true)}.` }
+    }
+    case 'voices': {
+      await loadVoices($)
+      const all = (await read($, installed)) ?? []
+      if (!all.length) return { text: 'No voices found. /read-along doctor says what to install.' }
+      const info = await read($, machine)
+      const groups = arg && hasOwn(GROUPS, arg) ? [arg] : Object.keys(GROUPS)
+      const lines = groups.flatMap(g => {
+        const list = voicesFor(all, g, info)
+        return list.length ? [`${GROUPS[g]} (${g}): ${list.map(v => v.id).join(', ')}`] : []
+      })
+      return { text: lines.join('\n\n') }
+    }
+    case 'auto': {
+      const [what = '', value = ''] = rest
+      if (what === 'replies' && ['off', 'final', 'all'].includes(value)) {
+        await setSettings($, { autoReadReplies: value })
+        return { text: `Auto-read replies: ${value}.` }
+      }
+      if (what === 'mine' && ['on', 'off'].includes(value)) {
+        await setSettings($, { autoReadMine: value === 'on' })
+        return { text: `Auto-read my messages: ${value}.` }
+      }
+      if (what === 'thinking' && ['on', 'off'].includes(value)) {
+        await setSettings($, { readThinking: value === 'on' })
+        return { text: `Read thinking updates: ${value}${value === 'on' && (await settings($)).autoReadReplies !== 'all' ? ' (with auto-read replies set to all)' : ''}.` }
+      }
+      return { text: 'Usage: /read-along auto replies off|final|all, auto mine on|off, or auto thinking on|off' }
+    }
+    case 'words': {
+      if (!['on', 'off'].includes(arg)) return { text: 'Usage: /read-along words on|off' }
+      await setSettings($, { rewriteForSpeech: arg === 'on' })
+      return {
+        text: `Say numbers and symbols as words: ${arg}.${arg === 'on' ? ' Each message read goes to Claude Haiku once, through this session, before it is read.' : ''}`,
+      }
+    }
+    case 'save':
+      return { text: await saveDefaults($) }
+    case 'reset': {
+      const isDefaults = rest[0] === 'defaults'
+      const isConfirmed = rest[isDefaults ? 1 : 0] === 'yes'
+      if (isDefaults) return { text: await resetDefaults($, isConfirmed) }
+      if (!isConfirmed) {
+        return { text: "This puts this session's choices (voices, speed, volume, auto-read) back to your saved defaults.\nTo do it: /read-along reset yes" }
+      }
+      return { text: await resetSession($) }
+    }
+    case 'doctor':
+      return { text: await doctor($) }
+    case 'setup': {
+      const { isFilled } = await $.prompt.fill({ text: SETUP_PROMPT })
+      return { text: isFilled ? 'A request to set up read-along is in the prompt box: press Enter to send it.' : `Ask Claude: "${SETUP_PROMPT}"` }
+    }
+    case 'restart':
+      await restart($)
+      return { text: 'Speech service stopped; it starts again with the next read.' }
+    default:
+      return { text: `Unknown: ${verb}.\n${HELP}` }
+  }
+}
+
 /** A sample read in the settings pane: its middle sentence is the one heard. */
 const SAMPLE = 'The sentence before. The sentence being read, with **bold** and `code` in it. The next one waits.'
 
@@ -1784,7 +1930,7 @@ function highlightRows($: $, e: RenderInput<'Pane'>): RenderElement {
   const { Box, Text, Button } = ui
   const look = readLook()
   const chosen = str('highlight', 'reverse').trim()
-  const name = chosen.toLowerCase() in HIGHLIGHTS ? chosen.toLowerCase() : chosen ? null : 'reverse'
+  const name = hasOwn(HIGHLIGHTS, chosen.toLowerCase()) ? chosen.toLowerCase() : chosen ? null : 'reverse'
   const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
   const set = (key: string, value: string | boolean) => $.config.set({ key: `read-along.${key}`, value })
   const from = SAMPLE.indexOf('The sentence being')
@@ -1821,7 +1967,11 @@ function highlightRows($: $, e: RenderInput<'Pane'>): RenderElement {
   )
 }
 
-async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): Promise<RenderElement> {
+/**
+ * The settings pane: the read's state on top, the settings in the middle,
+ * which scroll where the pane is shorter, and the buttons that act at the bottom.
+ */
+async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement> {
   saw(e)
   const { Box, Text, Button } = $.ui.resolve(e)
   const s = await settings($)
@@ -1833,7 +1983,7 @@ async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): P
   const lists = favourites()
   const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
   // Main, plus every group with a voice set; the rest are a click away.
-  const shown = [...new Set(['main', ...Object.keys(lists), ...Object.keys(s.voices)])].filter(g => g in GROUPS)
+  const shown = [...new Set(['main', ...Object.keys(lists), ...Object.keys(s.voices)])].filter(g => hasOwn(GROUPS, g))
   const others = Object.keys(GROUPS).filter(g => !shown.includes(g))
   const toggle = async (group: string) => {
     await loadVoices($)
@@ -1846,7 +1996,7 @@ async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): P
         {status ? `${status.state} · ${status.label ?? ''} · ${clock(status.position)} of ${clock(status.total)}` : 'Not reading.'}
         {info?.auto ? `   auto voice here: ${voiceName(info.auto, true)}` : ''}
       </Text>
-      <Box flexDirection="column" rowGap={1} {...(canScroll ? { overflowY: 'scroll' as const } : {})}>
+      <Box flexDirection="column" rowGap={1} overflowY="scroll">
         {shown.map(group => {
           const chosen = s.voices[group] ?? 'auto'
           const options = [...new Set(['auto', ...(lists[group] ?? []), chosen])]
@@ -1879,15 +2029,15 @@ async function settingsPane($: $, e: RenderInput<'Pane'>, canScroll: boolean): P
         </Box>
         <Box columnGap={1}>
           <Text weight="bold">Speed</Text>
-          <Button key="slower" label="−" onPress={() => setSpeed($, s.speed - SPEED_STEP)} />
+          <Button key="slower" label="−" onPress={() => setSpeed($, { by: -SPEED_STEP })} />
           <Text>{s.speed}×</Text>
-          <Button key="faster" label="+" onPress={() => setSpeed($, s.speed + SPEED_STEP)} />
+          <Button key="faster" label="+" onPress={() => setSpeed($, { by: SPEED_STEP })} />
         </Box>
         <Box columnGap={1}>
           <Text weight="bold">Volume</Text>
-          <Button key="quieter" label="−" onPress={() => setVolume($, s.volume - VOLUME_STEP)} />
+          <Button key="quieter" label="−" onPress={() => setVolume($, { by: -VOLUME_STEP })} />
           <Text>{s.volume}%</Text>
-          <Button key="louder" label="+" onPress={() => setVolume($, s.volume + VOLUME_STEP)} />
+          <Button key="louder" label="+" onPress={() => setVolume($, { by: VOLUME_STEP })} />
         </Box>
         {info?.canDuck
           ? [

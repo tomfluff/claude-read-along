@@ -18,6 +18,9 @@
     "low-vision",
     "kokoro"
   ],
+  "engines": {
+    "claude-code": ">=2.1.339"
+  },
   "types": "./types/index.d.ts",
   "userConfig": {
     "voices": {
@@ -30,13 +33,17 @@
       "type": "number",
       "title": "Speed",
       "description": "Playback speed, 0.5 to 4. Speech is made at normal speed and sped up without changing pitch.",
-      "default": 1.25
+      "default": 1.25,
+      "min": 0.5,
+      "max": 4
     },
     "volume": {
       "type": "number",
       "title": "Volume",
       "description": "Speech volume in percent, 0 to 200.",
-      "default": 100
+      "default": 100,
+      "min": 0,
+      "max": 200
     },
     "autoReadReplies": {
       "type": "string",

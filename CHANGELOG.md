@@ -5,6 +5,8 @@
 - Needs Claude Code 2.1.339 or later (it was 2.1.287): read-along now uses
   what that version draws and hears (text weight, values kept with the
   conversation, keys at the prompt, the session's state, a scrolling pane).
+  The plugin says so itself (`engines` in its manifest), so an older Claude
+  Code is not given this version.
 - Tables are highlighted again beside a docked pane. Since Claude Code
   2.1.339 a message is drawn in the conversation's column alone (66 cells
   with the file tree open), so most tables were too wide and the row being
@@ -23,14 +25,39 @@
   bar in the margin or a frame, and dim the rest of the message while it's
   read. The settings pane has them all, over a sample drawn in the look
   chosen.
-- This session's choices last with the conversation: a resume, a rewind or a
-  compaction keeps them. Only what you changed is kept, so defaults you save
-  later still apply to the rest.
-- `ctrl+x p` pauses and resumes and `ctrl+x s` stops from anywhere in the
-  terminal while something is read, not only in the focused player.
+- This session's choices last with the conversation: a resume or a
+  compaction keeps them (a rewind goes back to the choices of that moment).
+  Only what you changed is kept, so defaults you save later still apply to
+  the rest; choosing one voice no longer keeps every language's. Saving as
+  defaults lets go of the session's own choices, since the defaults now hold
+  them.
+- `ctrl+x p` pauses and resumes and `ctrl+x s` stops while something is
+  read, from the prompt, a pane or the band, not only in the focused player.
+  (Claude Code passes no keys to mods while one of its own questions, menus
+  or dialogs is open.)
 - Say when Claude waits for your permission, optional and off by default:
   "Claude is waiting for your permission" is said when a permission prompt
-  opens, after anything being read.
+  opens, after anything being read. If you answer before its turn comes, it
+  is not said.
+- `/read-along stop`, `pause` and the rest run at once when typed while
+  Claude is answering, and what the command prints stays out of what Claude
+  reads (but for `doctor` and `setup`).
+- Fixed: two quick presses on faster, slower or the volume counted once;
+  with the player under the message and the hover buttons, a press was
+  refused because each button was drawn twice; a custom highlight colour
+  could get white text on a mid-tone (now the text with the better
+  contrast, per colour along a gradient); a highlight setting with no colour
+  in it (`/`) left the message and the settings undrawn.
+- Fixed in what is read: a code block inside a list item, or fenced with
+  `~~~`, was read aloud with "read code" off and drawn in pieces while the
+  line above it was read; `[x]` opening an ordinary line was dropped from
+  speech; a slash command was read aloud with auto-read of your messages.
+- Fixed in tables: a joined emoji (a family, a flag) is kept whole and
+  measured as two cells, signs such as © and ▶ as one.
+- Sturdier: choices brought back from the transcript are checked for range
+  (speed, volume) and for known voice groups; the service keeps speed and
+  volume in range whatever it is sent; a service being replaced no longer
+  removes its replacement's socket.
 - The settings scroll between the read's state and the buttons, which stay
   put.
 - The band above the prompt is a row per mod now, so the player no longer

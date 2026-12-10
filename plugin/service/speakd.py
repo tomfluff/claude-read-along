@@ -62,7 +62,9 @@ GAP = b"\0\0" * int(RATE * 0.12)  # breath between sentences
 
 # ---------------------------------------------------------------- text prep
 
-FENCE = re.compile(r"^```.*?^```[ \t]*$", re.S | re.M)
+# A fenced code block: backticks or tildes, at any indent (inside a list item
+# too), closed by a run of the same marks at least as long as the one that opened it.
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[`~]*[ \t]*$", re.S | re.M)
 LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 URL = re.compile(r"https?://\S+")
 INLINE_CODE = re.compile(r"`([^`]+)`")
@@ -85,8 +87,9 @@ def speakable(text: str, read_code: bool) -> str:
             s = ", ".join(c.strip() for c in s.strip("|").split("|") if c.strip()) + "."
         s = re.sub(r"^#{1,6}\s+", "", s)
         s = re.sub(r"^>\s?", "", s)
-        s = re.sub(r"^([-*+]|\d+[.)])\s+", "", s)
-        s = re.sub(r"^\[[ xX]\]\s+", "", s)  # a task's checkbox
+        s, items = re.subn(r"^([-*+]|\d+[.)])\s+", "", s)
+        if items:
+            s = re.sub(r"^\[[ xX]\]\s+", "", s)  # a task's checkbox, only after a list's marker
         out.append(s)
     text = "\n".join(out)
     text = LINK.sub(r"\1", text)
@@ -269,6 +272,15 @@ class Ducker:
 
 # ---------------------------------------------------------------- playback
 
+def within(value, low: float, high: float, default: float) -> float:
+    """`value` as a number from `low` to `high`; `default` where it isn't one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return default if number != number else max(low, min(high, number))
+
+
 class Job:
     def __init__(self, req):
         self.id = req.get("id") or f"job-{time.time():.0f}"
@@ -279,9 +291,11 @@ class Job:
         for old, group in (("voice", "main"), ("jaVoice", "ja"), ("heVoice", "he")):  # requests from before groups
             if req.get(old) and group not in self.voices:
                 self.voices[group] = req[old]
-        self.speed = float(req.get("speed") or 1.0)
-        self.volume = float(req.get("volume") if req.get("volume") is not None else 1.0)
-        self.duck = float(req.get("duck") if req.get("duck") is not None else 1.0)  # other apps' level; 1 = off
+        # In range whatever was asked, as `set` keeps them: a player given a
+        # negative speed fails without a word, and a huge volume clips.
+        self.speed = within(req.get("speed") or 1.0, 0.5, 4.0, 1.0)
+        self.volume = within(req.get("volume"), 0.0, 2.0, 1.0)
+        self.duck = within(req.get("duck"), 0.0, 1.0, 1.0)  # other apps' level; 1 = off
         self.sentences = split_sentences(speakable(req.get("text") or "", bool(req.get("readCode"))))
         # Written forms to say otherwise (numbers, symbols), from the mod's rewrite for speech.
         self.say = say_pairs(req.get("say"))
@@ -552,6 +566,12 @@ class Player:
                 self._kill_player()
                 self.job, self.state = None, "idle"
                 self.last_active = time.time()
+            elif action == "drop":
+                # Withdraws what waits under a key (a notice that is no longer
+                # true); if it is the one being read, that ends too.
+                self.queue = [queued for queued in self.queue if queued.key != req.get("key")]
+                if job and job.key == req.get("key"):
+                    self._finish_locked()
             elif not job:
                 pass
             elif action in ("pause", "toggle") and self.state in ("playing", "loading"):
@@ -581,11 +601,11 @@ class Player:
             jobs = ([self.job] if self.job else []) + self.queue
             for job in jobs:
                 if "speed" in req:
-                    job.speed = max(0.5, min(4.0, float(req["speed"])))
+                    job.speed = within(req["speed"], 0.5, 4.0, job.speed)
                 if "volume" in req:
-                    job.volume = max(0.0, min(2.0, float(req["volume"])))
+                    job.volume = within(req["volume"], 0.0, 2.0, job.volume)
                 if "duck" in req:  # applied live by the ducker, no restart
-                    job.duck = max(0.0, min(1.0, float(req["duck"])))
+                    job.duck = within(req["duck"], 0.0, 1.0, job.duck)
                 if isinstance(req.get("voices"), dict):
                     job.voices.update(req["voices"])
             if self.job and self.state in ("playing", "loading") and ({"speed", "volume", "voices"} & req.keys()):
@@ -811,6 +831,7 @@ def serve(path, idle_exit):
     server = Server(path, make_handler(player, ref))
     ref[0] = server
     os.chmod(path, 0o600)
+    own = os.stat(path).st_ino
 
     def watchdog():
         while True:
@@ -826,11 +847,16 @@ def serve(path, idle_exit):
     try:
         server.serve_forever()
     finally:
-        player.close()
+        # Stop listening before the slow part, and leave the path alone once a
+        # newer service has taken it: closing the player can take seconds, and
+        # the service replacing this one binds the same path meanwhile.
+        server.server_close()
         try:
-            os.unlink(path)
+            if os.stat(path).st_ino == own:
+                os.unlink(path)
         except OSError:
             pass
+        player.close()
 
 
 def main():

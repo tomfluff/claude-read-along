@@ -2,9 +2,12 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { factoryDefaults, fitColumns, formatVoices, gradientAt, HIGHLIGHTS, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, parseHighlight, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
+import { factoryDefaults, fitColumns, formatVoices, gradientAt, HIGHLIGHTS, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseHighlight, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
+
+// The kit runs tests where timers exist; the mod's own types have none.
+declare const setTimeout: (fn: () => void, ms: number) => unknown
 
 test('a reply carries play, speed and voice buttons on every surface', async ($, on) => {
   on('ui.render', () => ({ type: 'engine', ref: 0 })) // the engine's own drawing, beneath the plugin
@@ -59,10 +62,11 @@ test('the bottom player is one row even while idle, so nothing jumps', async ($,
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props })
   expect(await ui.find({ key: 'last' })).toBeDefined()
   expect(await ui.find({ key: 'settings' })).toBeDefined()
-  // The player, then other mods' band: the player is one row.
-  const tree = (await ui.drawn()) as { children?: { props?: { flexDirection?: string } }[] }
-  const player = tree.children?.[0]
-  expect(player?.props?.flexDirection).toBeUndefined()
+  // The mod answers its own row of the band: one row, not a column of rows.
+  const row = (await ui.drawn()) as { type?: string; props?: { flexDirection?: string; flexWrap?: string } }
+  expect(row.type).toBe('Box')
+  expect(row.props?.flexWrap).toBe('nowrap')
+  expect(row.props?.flexDirection).toBeUndefined()
 })
 
 test('player: message leaves the prompt band to the engine', { options: { player: 'message' } }, async ($, on) => {
@@ -119,6 +123,24 @@ test('the highlight is reverse video unless a look or colours are given', async 
   expect(parseHighlight('#000000>#ffffff>#000000/#ff0000')).toEqual({ gradient: ['#000000', '#ffffff', '#000000'], color: '#ff0000' })
   expect(parseHighlight('red>blue')).toEqual({ backgroundColor: 'red' })
   for (const name of Object.keys(HIGHLIGHTS)) expect(Object.keys(parseHighlight(name)).length).toBeGreaterThan(0)
+})
+
+test('a highlight a person mistyped still draws, and a colour gets the text that reads best on it', async () => {
+  for (const v of ['/', '/#ffffff', ' / ', '>', 'constructor', '__proto__']) {
+    const paint = parseHighlight(v)
+    expect(paint.backgroundColor === undefined || /\S/.test(paint.backgroundColor)).toBe(true)
+    expect(paint.gradient).toBeUndefined()
+  }
+  expect(parseHighlight('/')).toEqual({ inverse: true })
+  expect(parseHighlight('constructor')).toEqual({ backgroundColor: 'constructor' }) // a colour's name as far as the mod knows
+  // Mid-tones: dark text reads better than white on each of these (WCAG contrast).
+  expect(parseHighlight('#ff5f6d').color).toBe('#1a1a1a')
+  expect(parseHighlight('#f97316').color).toBe('#1a1a1a')
+  expect(parseHighlight('#1d4ed8').color).toBe('#ffffff')
+  // A gradient whose ends want different text gets it per stop.
+  expect(parseHighlight('#1d4ed8>#ffe066').color).toBeUndefined()
+  expect(paintAt(parseHighlight('#1d4ed8>#ffe066'), 0).color).toBe('#ffffff')
+  expect(paintAt(parseHighlight('#1d4ed8>#ffe066'), 1).color).toBe('#1a1a1a')
 })
 
 test('a gradient mixes between its nearest stops', async () => {
@@ -325,8 +347,19 @@ test('looks: a gradient runs along the sentence, a bar marks the line, the rest 
   const drawn = await mountReading($, on, 'Intro line.\n\n- First item. Second sentence.\n- Third item.', 'First item.', 'look')
   expect(drawn).toContain('"backgroundColor":"#ff5f6d"') // its first character
   expect(drawn).toContain('"backgroundColor":"#ffc371"') // its last
-  expect(drawn).toContain('▌')
-  expect(drawn).toContain('"dimColor":true')
+  expect(drawn).toContain('{"color":"#ff5f6d"},"children":["▌') // the bar, in the gradient's first colour
+  expect(drawn).toContain('{"dimColor":true},"children":[" Second sentence."]') // the line's other sentence
+  expect(drawn).toContain('"text":"Intro line.","dimColor":true') // the lines around it
+  expect(drawn).toContain('"text":"- Third item.","dimColor":true')
+})
+
+test('looks: in a table the gradient runs across the row, the bar marks it, the other rows dim', { options: { highlight: 'sunset', highlightMark: 'bar', dimRest: true } }, async ($, on) => {
+  const drawn = await mountReading($, on, '| A | B |\n|---|---|\n| one | two |\n| three | four |', 'one, two.', 'g1')
+  expect(drawn).toContain('"backgroundColor":"#ff5f6d"},"children":[" "]') // the row's first cell of padding
+  expect(drawn).toContain('"backgroundColor":"#ffc371"},"children":[" "]') // its last
+  expect(drawn).toContain('{"color":"#ff5f6d"},"children":["▌')
+  expect(drawn).toContain('{"dimColor":true},"children":["three"]')
+  expect(drawn).not.toContain('{"dimColor":true},"children":["one"]')
 })
 
 test("looks: with the rest dimmed, a table elsewhere in the message is drawn dim too (Claude Code's Markdown won't dim one)", { options: { dimRest: true } }, async ($, on) => {
@@ -343,7 +376,15 @@ test('looks: a box frames the line being read', { options: { highlight: 'marker'
 test('looks: in a table, a box colours the rules around the row being read', { options: { highlight: 'marker', highlightMark: 'box' } }, async ($, on) => {
   const table = '| A | B |\n|---|---|\n| one | two |\n| three | four |'
   const inTable = await mountReading($, on, table, 'one, two.', 'box2')
-  expect(inTable.match(/"color":"#ffe066"/g)?.length ?? 0).toBeGreaterThan(2)
+  const rule = '{"color":"#ffe066"},"children":["├───────┼──────┤"]'
+  expect(inTable.split(rule).length - 1).toBe(2) // the rule above the row and the one below
+  expect(inTable).toContain('{"type":"Text","children":["┌───────┬──────┐"]}') // not next to the row: plain
+})
+
+test('looks: a box around a table\'s last row colours the table\'s bottom rule', { options: { highlight: 'marker', highlightMark: 'box' } }, async ($, on) => {
+  const last = await mountReading($, on, '| A | B |\n|---|---|\n| one | two |\n| three | four |', 'three, four.', 'box3')
+  expect(last).toContain('{"color":"#ffe066"},"children":["└───────┴──────┘"]')
+  expect(last.split('{"color":"#ffe066"},"children":["├───────┼──────┤"]').length - 1).toBe(1)
 })
 
 test('a table row being read gets its cells in bold', async () => {
@@ -567,6 +608,9 @@ test('a table wider than a narrow conversation column (a pane docked) still gets
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: reply, isFirstOfReply: true }, viewport: { columns: 66, rows: 44, isFullscreen: true }, requestId: 't1' })
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('"backgroundColor":"#7d1010"')
+  expect(drawn).toContain('┌────────┬───────────────┬────────────────┬──────────────────┐') // 62 cells: the 66 columns less 4
+  expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":["Kokoro ONNX"]')
+  expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":["on the CPU"]') // the cell's second line, on the highlight too
 })
 
 test('a table too wide for the column gets narrower columns, as Claude Code fits its own', async () => {
@@ -613,6 +657,110 @@ test('choices brought back from the transcript keep only known settings of the r
   expect(knownChoices('x', base)).toEqual({})
 })
 
+test('choices brought back from the transcript are in range, of the settings\' own values, and only for known voice groups', async () => {
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false }
+  const edited = JSON.parse('{"speed":-3,"volume":5000,"duckOthers":"loud","autoReadReplies":"ALL","voices":["a"],"__proto__":{"x":1},"constructor":"y"}') as unknown
+  expect(knownChoices(edited, base)).toEqual({})
+  expect(knownChoices({ speed: 1e999 }, base)).toEqual({})
+  expect(knownChoices({ speed: 4, volume: 200, duckOthers: '40%', autoReadReplies: 'all' }, base)).toEqual({ speed: 4, volume: 200, duckOthers: '40%', autoReadReplies: 'all' })
+  // A voice is kept for a known group alone, as a short name.
+  expect(knownChoices({ voices: { constructor: 'x', ja: 'kokoro:jf_alpha', main: 'x'.repeat(300) } }, base)).toEqual({ voices: { ja: 'kokoro:jf_alpha' } })
+})
+
+test('a kept choice of the wrong type never reaches the settings', async ($, on) => {
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => next({ ...e, value: { speed: 'fast', evil: true } as never }))
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'mine-on' }) // the write the hook above tampers with
+  expect(await ui.find({ text: '1.25×' })).toBeDefined()
+})
+
+test('a voice choice keeps only its own group with the conversation', { options: { voices: 'main=auto, kokoro:af_heart; ja=kokoro:jf_alpha' } }, async ($, on) => {
+  const writes: unknown[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push(e.value)
+    return next(e)
+  })
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'main-kokoro:af_heart' })
+  expect(writes).toEqual([{ voices: { main: 'kokoro:af_heart' } }])
+})
+
+test('two presses on faster before a redraw both land', async ($, on) => {
+  const writes: unknown[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push(e.value)
+    return next(e)
+  })
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  await Promise.all([ui.press({ key: 'faster' }), ui.press({ key: 'faster' })])
+  expect(writes.at(-1)).toEqual({ speed: 1.75 }) // the second press steps from the first's 1.5, not from the 1.25 both were drawn with
+  expect(await ui.find({ text: '1.75×' })).toBeDefined()
+})
+
+test('reset: cancel keeps this session\'s choices, yes clears them', async ($, on) => {
+  const writes: unknown[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push([e.value, e.lasts])
+    return next(e)
+  })
+  on('ui.toast', async () => ({ value: undefined }))
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  for (const key of ['faster', 'reset', 'reset-no']) await ui.press({ key })
+  expect(writes).toEqual([[{ speed: 1.5 }, 'transcript']])
+  for (const key of ['reset', 'reset-yes']) await ui.press({ key })
+  expect(writes.at(-1)).toEqual([null, 'transcript'])
+  expect(await ui.find({ text: '1.25×' })).toBeDefined()
+})
+
+test('save as defaults saves every choice, sayWaiting too, and then lets go of the session\'s own', async ($, on) => {
+  const sets: Record<string, unknown> = {}
+  const writes: unknown[] = []
+  on('config.set', async ($, e) => {
+    sets[e.key] = e.value
+    return { value: e.value }
+  })
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push(e.value)
+    return next(e)
+  })
+  on('ui.toast', async () => ({ value: undefined }))
+  mock.clock(on)
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'waiting-on' })
+  await ui.press({ key: 'save' })
+  expect(sets['read-along.sayWaiting']).toBe(true)
+  expect(writes).toEqual([{ sayWaiting: true }, null]) // saved: the defaults now say it, so the session keeps nothing
+})
+
+test('the mod runs the service from service/, and its command runs at once during a turn', async ($, on) => {
+  const ran: string[][] = []
+  const registered: { immediate?: boolean }[] = []
+  mock.env(on, { USER: 'tester' })
+  mock.clock(on)
+  on('process.run', async ($, e) => {
+    ran.push([...e.argv])
+    return { value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }))
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('command.register', async ($, e) => {
+    registered.push(e)
+    return { value: { command: e.name } }
+  })
+  on('ui.status', async () => ({ value: undefined }))
+  on('session.messages', async () => ({ value: [{ role: 'assistant', text: 'A reply.' }] as never }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Pane', props: { title: 'Read-along', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, requestId: 'read-along' })
+  await ui.press({ key: 'read-last' })
+  expect(ran.length).toBeGreaterThan(0)
+  for (const argv of ran) expect(argv.join(' ')).toMatch(/\/service\/speakd\.py /)
+  expect(registered.map(r => r.immediate)).toEqual([true]) // `/read-along stop` works while Claude is answering
+})
+
 for (const sayWaiting of [true, false]) {
   test(`a permission prompt is said aloud once it opens, only with sayWaiting (${sayWaiting ? 'on' : 'off'})`, { options: { sayWaiting } }, async ($, on) => {
     mock.clock(on)
@@ -634,6 +782,91 @@ for (const sayWaiting of [true, false]) {
     await $.session.state({ status: 'busy' })
     await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
     await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await new Promise<void>(r => setTimeout(r, 0)) // the reads are started, not awaited
     expect(said).toEqual(sayWaiting ? ['Claude is waiting for your permission.', 'Claude is waiting for your permission.'] : [])
   })
 }
+
+test('only a permission prompt is said; it queues, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { USER: 'tester' })
+  const sent: [string, Record<string, unknown>][] = []
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    const path = e.url.slice(e.url.lastIndexOf('/') + 1)
+    if (path === 'speak' || path === 'control') sent.push([path, JSON.parse(String(e.init?.body)) as Record<string, unknown>])
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }
+  })
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('session.state', async ($, e) => ({ status: e.status }))
+  on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
+  const settle = () => new Promise<void>(r => setTimeout(r, 0))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await settle()
+  await $.session.state({ status: 'busy' })
+  await settle()
+  expect(sent).toEqual([]) // another kind of wait: nothing said, nothing to withdraw
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await settle()
+  expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'Claude is waiting for your permission.', 'queue']])
+  await $.session.state({ status: 'busy' })
+  await settle()
+  expect(sent.at(-1)).toEqual(['control', { action: 'drop', key: 'notice:waiting' }])
+})
+
+test('with the player under the message, each button is drawn once', { options: { player: 'band+message' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'dup')
+  expect(drawn.split('"key":"dup-play"').length - 1).toBe(1)
+  expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)
+})
+
+test('a code block under the list item being read stays one block', async () => {
+  const t = splitAfter('\n\n   ```bash\n   # install deps\n   npm install\n   ```\n\n2. Done.')
+  expect(t.parts).toEqual([{ indent: 3, text: '```bash\n# install deps\nnpm install\n```', gap: 1 }])
+  expect(t.rest).toBe('2. Done.')
+  // Tildes fence code too, and a longer fence holds a shorter one.
+  expect(splitAfter('\n  ~~~\n  a\n\n  b\n  ~~~\nrest').parts).toEqual([{ indent: 2, text: '~~~\na\n\nb\n~~~', gap: 0 }])
+  expect(splitAfter('\n  ````md\n  ```\n  x\n  ```\n  ````\nrest').parts.length).toBe(1)
+})
+
+test('looks: with the rest dimmed, a line of pipes inside a code block stays code', { options: { dimRest: true } }, async ($, on) => {
+  const table = (word: string) => `| ${word} | b |\n|---|---|\n| c | d |`
+  const drawn = await mountReading($, on, `First. Second.\n\n~~~\n${table('tildes')}\n~~~\n\n\`\`\`\`md\n\`\`\`\n${table('nested')}\n\`\`\`\n\`\`\`\``, 'First.', 'fences')
+  expect(drawn).not.toContain('┌')
+  expect(drawn).toContain('| tildes | b |')
+  expect(drawn).toContain('| nested | b |')
+})
+
+test('a sentence inside a tilde fence is left to Claude Code, as one in a backtick fence is', async ($, on) => {
+  const drawn = await mountReading($, on, 'Before.\n\n~~~\ncode in tildes\n~~~\n\nAfter.', 'code in tildes', 'tilde')
+  expect(drawn).not.toContain('"inverse":true')
+})
+
+test('a cell wraps between whole characters: a joined emoji stays one, and takes two cells', async () => {
+  const family = '👨‍👩‍👧'
+  const text = `${family}${family}${family}`
+  expect(wrapRuns(inlineRuns(text, 0, text.length, { start: 0, end: 0 }), 4).map(l => l.map(r => r.text).join(''))).toEqual([`${family}${family}`, family])
+  // Signs that draw one cell wide are measured as one: seven cells fit on a line of seven.
+  const signs = '© ™ ▶ ⚠'
+  expect(wrapRuns(inlineRuns(signs, 0, signs.length, { start: 0, end: 0 }), 7).length).toBe(1)
+  // A zero-width joiner or space takes no room.
+  const joined = 'ab\u200bcd'
+  expect(wrapRuns(inlineRuns(joined, 0, joined.length, { start: 0, end: 0 }), 4).length).toBe(1)
+})
+
+test('auto-read of my messages skips a slash command and a prompt I did not type', { options: { autoReadMine: true } }, async ($, on) => {
+  const spoken: string[] = []
+  mock.env(on, { USER: 'tester' })
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    if (e.url.endsWith('/speak')) spoken.push((JSON.parse(String(e.init?.body)) as { text: string }).text)
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }
+  })
+  on('prompt.submit', async ($, e) => ({ text: e.text }))
+  await $.prompt.submit({ text: '/compact keep the plan', command: { name: 'compact', args: 'keep the plan' }, wait: false, origin: { kind: 'composer' } } as never)
+  await $.prompt.submit({ text: 'A note the engine added.', isMeta: true, wait: false, origin: { kind: 'composer' } } as never)
+  await $.prompt.submit({ text: 'Read this one.', wait: false, origin: { kind: 'composer' } } as never)
+  expect(spoken).toEqual(['Read this one.'])
+})

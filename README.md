@@ -61,8 +61,8 @@ plays them in place, with their text.
 ## What you need
 
 - **Claude Code 2.1.339 or later, in the terminal.** Read-along is a mod, a
-  plugin that draws in Claude Code's interface. Mods are on by default from
-  that version. They also draw in the JetBrains plugin and the desktop app's
+  plugin that draws in Claude Code's interface. Mods are on by default
+  there. They also draw in the JetBrains plugin and the desktop app's
   Code tab, but not in the desktop app's WSL sessions.
 - **WSL, Linux or macOS.** Native Windows isn't supported yet; use it through
   WSL ([#5](https://github.com/tomfluff/claude-read-along/issues/5)). So far
@@ -179,8 +179,9 @@ repository and run `claude plugin validate .` in it.
   speed, plus buttons to read the last reply and open the settings. While
   reading it shows progress, pause, stop, back, forward and speed. Its buttons
   have hotkeys: `p` pause, `s` stop, `b` back, `n` next, `r` read the last
-  reply, `o` settings. From anywhere in the terminal, while something is
-  read: `ctrl+x p` pauses and resumes, `ctrl+x s` stops.
+  reply, `o` settings. While something is read, `ctrl+x p` pauses and
+  resumes and `ctrl+x s` stops, from the prompt, a pane or the band (not
+  while a question, menu or dialog of Claude Code's own is open).
 - **`/read-along`** opens the settings: a voice per language, speed, volume,
   auto-read and the player's place. Changes last for the conversation (a
   resume or a compaction keeps them); **save as defaults** keeps them for new

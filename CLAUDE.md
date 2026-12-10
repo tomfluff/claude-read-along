@@ -24,13 +24,17 @@ is `plugin/`, so the README's media and these notes aren't installed.
 
 ```bash
 claude plugin validate --strict .           # from the root: marketplace and plugin
+claude plugin validate --strict plugin      # the plugin alone: adds the directory's checks (icon, hosts)
 claude plugin test plugin                   # the mod's tests (plugin/tests/*.test.tsx)
 python3 -m unittest discover -s plugin/tests   # the service's tests
 python3 -I plugin/service/speakd.py --doctor    # on this machine
 ```
 
-Type-check with the tsconfig from the header of the engine's types file
-(the plugin-authoring skill names it), including `hooks`, `types` and `tests`.
+Type-check with `tsc -p plugin`: `plugin/tsconfig.json` extends the one the
+engine writes to `plugin/.claude-plugin/types/` when it loads the mod (git
+ignores that folder). Before the engine has loaded it, use the tsconfig from
+the header of the engine's types file (the plugin-authoring skill names it),
+including `hooks`, `types` and `tests`.
 
 The service replaces itself when `speakd.py` or `engines.py` change, or the
 plugin's folder does (it compares their mtimes and its folder), so
@@ -53,9 +57,23 @@ that have one.
   own `$.command.run` never reaches its own `command.run` hook; leave a child
   out with `cond ? [<X/>] : []`, never `cond && <X/>`; write `$.state` only
   when the value changed (each write redraws its readers).
-- The band above the prompt is drawn by the mods in `enabledPlugins` order;
-  a mod that answers it without calling `next(e)` hides every mod after it
-  (token-weather and replay-theater did). read-along checks for this itself.
+- The band above the prompt is a row per mod (since 2.1.339): a mod's
+  `AbovePrompt` hook answers its own row, and another mod takes it away only
+  by naming that plugin or `"*"` in its matcher, or through `AbovePromptList`.
+  read-along checks whether its row is drawn. A `ui.key` hook likewise hears
+  only its own plugin's keys and the prompt's unless its matcher says
+  `plugin: '*'`, and no key reaches a mod under Claude Code's own questions,
+  menus and dialogs.
+- A button's handler never writes a figure it read while drawing (`s.speed +
+  step`): it passes the step and `update` works it out when the press lands.
+  `update` retries on a miss, so a `state.set` hook in a test sees the missed
+  attempt too; assert on the last write.
+- A drawing with an empty colour (`backgroundColor: ''`) is refused whole;
+  any other string is admitted. `in` finds `constructor` on every object:
+  use `hasOwn` for a key that comes from a setting or the transcript.
+- The manifest's `engines["claude-code"]` range keeps this version from an
+  older Claude Code, which then takes the newest version that fits among the
+  tags named `read-along--v<version>` (up to five back).
 - In `claude plugin test`, the test's bottom hooks answer `process.run`,
   `http.fetch`, `ui.toast`, `model.complete` and `command.register` as `{ value: ... }`
   (`session.start` as `{ cwd }`); use `mock.env` and `mock.clock` for those.
@@ -92,6 +110,16 @@ that have one.
       the README shows `docs/videos/mouse-example.gif` (made from the
       hover-buttons recording, 1200 px, 8 fps, 48 colours) instead of
       uploaded videos. The originals are in `.drafts/videos/`.
+
+## Next release
+
+- [ ] Bump the version in plugin.json and the changelog (it still says 0.9.2,
+      the released one).
+- [ ] Tag the released 0.9.2 commit `read-along--v0.9.2` as well as the new
+      version's, so Claude Code older than 2.1.339 keeps 0.9.2.
+- [ ] `docs/index.html`: the minimum version (it says 2.1.287), the hotkeys,
+      the highlight looks.
+- [ ] An icon: `plugin/.claude-plugin/icon.png`, square, 512 to 2048 px.
 
 ## Before 1.0.0
 
