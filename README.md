@@ -198,6 +198,7 @@ repository and run `claude plugin validate .` in it.
 | `/read-along auto replies all` | auto-read: `off`, `final` (each turn's last reply) or `all` |
 | `/read-along auto mine on` | also read your own messages |
 | `/read-along auto thinking on` | with auto-read `all`, also read Claude's thinking where it's shown as updates |
+| `/read-along highlight underline marker` | how the sentence being read is marked: a style (`background`, `underline`, `bold`, `reverse`, `none`), a colour (a name such as `marker`, or your own: `#7d1010`, `#7d1010/#ffffff`), or both |
 | `/read-along words on` | say numbers and symbols as words (optional; asks Claude Haiku, see below) |
 | `/read-along save` | keep this session's choices as the defaults |
 | `/read-along reset` | put this session's choices back to your saved defaults (asks first; also "reset…" in the settings) |
@@ -266,6 +267,11 @@ from the sound: where the speech starts and ends, the pauses at commas, and
 each word's length. Measured against word-by-word alignment of 24 sentences,
 that guess was on the right word or the one beside it 92% of the time, so
 expect the mark to run a word early or late now and then with those voices.
+
+Japanese, Chinese, Thai and other scripts written without spaces have no
+spaces to tell the words by: there the mark moves only with a voice that
+reports its words (the Windows voices), and with the others the sentence
+keeps its own look.
 
 Bold needs a bold font: a terminal whose font has no bold weight installed
 draws a faint bold of its own making. Gradients run smoothly where the

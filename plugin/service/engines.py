@@ -267,6 +267,9 @@ def _japanese_dictionary():
         sys.modules["unidic"] = unidic_lite
 
 
+NEAR = 24  # characters a spoken token may stand from the one before it
+
+
 class Kokoro(Engine):
     """Kokoro-82M, through whichever is installed in this Python:
     `kokoro` (PyTorch, GPU when there is one) or `kokoro-onnx` (CPU, smaller;
@@ -406,9 +409,17 @@ class Kokoro(Engine):
                 for r in pipe(text, voice=voice, speed=1.0):
                     if r.audio is None:
                         continue
-                    for token in getattr(r, "tokens", None) or []:
-                        word, start = getattr(token, "text", ""), getattr(token, "start_ts", None)
-                        found = text.find(word, at) if word else -1
+                    tokens = [(getattr(token, "text", ""), getattr(token, "start_ts", None)) for token in getattr(r, "tokens", None) or []]
+                    for n, (word, start) in enumerate(tokens):
+                        # Looked for near where the last one ended: a token the text doesn't
+                        # carry as written (a number said in words) must not match far ahead.
+                        # Further on only where the token after it follows there too, as
+                        # past a long path that was said in tokens of its own.
+                        found = text.find(word, at, at + len(word) + NEAR) if word else -1
+                        if found < 0 and word:
+                            far, after = text.find(word, at), tokens[n + 1][0] if n + 1 < len(tokens) else ""
+                            if far >= 0 and after and text.find(after, far + len(word), far + len(word) + len(after) + NEAR) >= 0:
+                                found = far
                         if found < 0:
                             continue
                         at = found + len(word)

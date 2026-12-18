@@ -129,6 +129,16 @@ def spoken(sentence: str, pairs: list[tuple[str, str]]) -> str:
 # -- when each word is said, for the mark on the word being heard
 
 WORD = re.compile(r"\S+")
+# Scripts written without spaces (kana, Han, Thai, Lao, Khmer, Burmese): what
+# stands between two spaces there is a clause, not a word.
+UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def is_unspaced(sentence: str) -> bool:
+    """Mostly in such a script: one such term in an English sentence leaves it a spaced one."""
+    return 2 * len(UNSPACED.findall(sentence)) > sum(c.isalnum() for c in sentence)
+
+
 WORD_LEAD = 0.08  # seconds the mark runs ahead, about half the mod's wait between two looks
 
 
@@ -165,7 +175,8 @@ def spoken_map(sentence: str, pairs: list[tuple[str, str]]):
 
 def whole_words(sentence: str, marks) -> list[tuple[float, int, int]]:
     """Marks widened to the sentence's whole words (what stands between
-    spaces), in order of time, one mark a word: its earliest."""
+    spaces), in order of time, one mark a word: its earliest. In a script
+    written without spaces a mark keeps the engine's own span."""
     words = [(m.start(), m.end()) for m in WORD.finditer(sentence)]
     out: list[tuple[float, int, int]] = []
     for seconds, start, end in sorted(marks):
@@ -173,6 +184,8 @@ def whole_words(sentence: str, marks) -> list[tuple[float, int, int]]:
         if not hit:
             continue
         span = (hit[0][0], hit[-1][1])
+        if UNSPACED.search(sentence[span[0]:span[1]]):
+            span = (max(start, span[0]), min(max(end, start + 1), span[1]))
         if out and (out[-1][1], out[-1][2]) == span:
             continue
         out.append((seconds, *span))
@@ -240,7 +253,7 @@ def guess_words(sentence: str, audio: bytes, say=lambda word: word) -> list[tupl
     heard match the text's punctuation one for one, each stretch between two
     pauses is shared on its own, which keeps a long sentence from drifting."""
     words = word_weights(sentence, say)
-    if not words:
+    if not words or is_unspaced(sentence):  # no spaces to tell the words by: no guess
         return []
     lead, trail, inner = silences(audio)
     end = len(audio) / 2 / RATE - trail
@@ -432,6 +445,7 @@ class Job:
         self.durations: dict[int, float] = {}  # 1x seconds per sentence, once synthesized
         self.words: dict[int, list[tuple[float, int, int]]] = {}  # per sentence: (1x seconds in, start, end) of each word
         self.cache: dict[tuple, bytes] = {}
+        self.word_cache: dict[tuple, list[tuple[float, int, int]]] = {}  # the words of each speech made, by sentence and voice
         self.making = threading.Lock()  # one sentence made at a time, so none is made twice
         self.made_all = False  # every sentence from the run's start is made: time to make the next read's
 
@@ -470,6 +484,12 @@ class Player:
         key = (i, voice)
         with job.making:
             if key in job.cache:
+                # Made before, perhaps since by another voice: the times are this voice's again.
+                job.durations[i] = len(job.cache[key]) / 2 / RATE
+                if key in job.word_cache:
+                    job.words[i] = job.word_cache[key]
+                else:
+                    job.words.pop(i, None)
                 return job.cache[key]
             if not voice:
                 raise RuntimeError("no voice installed for this language; see /read-along doctor")
@@ -499,9 +519,12 @@ class Player:
                 # The engine's own marks, in the written sentence's places, if they
                 # make sense (in order, inside the speech); else a guess from the sound.
                 told = whole_words(sentence, [(t, written(a)[0], written(max(a, b - 1))[1]) for t, a, b in marks or []])
-                is_sound = len(told) > 0 and all(0 <= t < seconds for t, _, _ in told)
-                job.words[i] = told if is_sound else guess_words(sentence, audio, lambda word: spoken(word, job.say))
+                # ...and name at least half the words: an engine that lost its place skips the rest.
+                expected = 1 if is_unspaced(sentence) else len(word_weights(sentence))
+                is_sound = len(told) > 0 and 2 * len(told) >= expected and all(0 <= t < seconds for t, _, _ in told)
+                job.word_cache[key] = job.words[i] = told if is_sound else guess_words(sentence, audio, lambda word: spoken(word, job.say))
             except Exception as err:  # the mark on the word is an extra: never fail a read for it
+                job.words.pop(i, None)  # not another voice's
                 log("no word times:", repr(err))
             if len(sentence) > 20:
                 self.sec_per_char = 0.8 * self.sec_per_char + 0.2 * (seconds / len(sentence))
@@ -728,8 +751,10 @@ class Player:
             elif action == "drop":
                 # Withdraws what waits under a key (a notice that is no longer
                 # true); if it is the one being read, that ends too.
-                self.queue = [queued for queued in self.queue if queued.key != req.get("key")]
-                if job and job.key == req.get("key"):
+                # A read without a key answers to no drop.
+                key = req.get("key")
+                self.queue = [queued for queued in self.queue if not key or queued.key != key]
+                if key and job and job.key == key:
                     self.run_token += 1  # a run still making it must not go on to play it
                     self._finish_locked()
             elif not job:

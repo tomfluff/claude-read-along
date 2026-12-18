@@ -389,17 +389,23 @@ async function tick($: $) {
  */
 const WORD_EVERY = 140
 let isPlaying = false
+/** The key of the message this session last drew a read in. */
+let drawnKey: string | undefined
 let isAskingWord = false
 let wordTicker: { cancel: () => void } | undefined
 async function wordTick($: $) {
   if (!isPlaying || isAskingWord || isTicking || wordMark() === 'off') return
   isAskingWord = true
   try {
+    // A read another session started is heard here too, but its message is not on this screen.
+    const before = await read($, cursor)
+    if (!before || before.key !== drawnKey) return
     const res = await $.http.fetch('http://speakd/status', { socketPath: await sock($), timeoutMs: 1000 })
     const status = JSON.parse(res.text) as ReadAlongStatus
+    // The cursor is read after the answer: one that no longer fits it (a new
+    // sentence, a pause) is the slower clock's to show, never this older one.
     const at = await read($, cursor)
-    if (status.state !== 'playing' || !at || status.key !== at.key || status.text !== at.text) await show($, status)
-    else await showWord($, at, status.word)
+    if (status.state === 'playing' && at && status.key === at.key && status.text === at.text) await showWord($, at, status.word)
     isPlaying = status.state === 'playing'
   } catch {
     isPlaying = false
@@ -729,10 +735,12 @@ export const messageKey = (who: 'a' | 'u', text: string) => `${who}:${hash(text.
  */
 const SPOKEN_ONLY = new Set(['to', 'from', 'link', 'code', 'block'])
 
-const words = (text: string, skip: [number, number][] = []) =>
+const allWords = (text: string, skip: [number, number][] = []) =>
   [...text.matchAll(/[\p{L}\p{N}]+/gu)]
     .map(m => ({ word: m[0].toLowerCase(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }))
-    .filter(w => !SPOKEN_ONLY.has(w.word) && !skip.some(([a, b]) => w.start >= a && w.start < b))
+    .filter(w => !skip.some(([a, b]) => w.start >= a && w.start < b))
+
+const words = (text: string, skip: [number, number][] = []) => allWords(text, skip).filter(w => !SPOKEN_ONLY.has(w.word))
 
 /**
  * Where a sentence sits in a message's markdown, and each of its words: `from`
@@ -752,7 +760,48 @@ const locate = (raw: string, sentence: string): Located | undefined => {
   const start = rawWords[first]?.start ?? 0
   let end = rawWords[first + target.length - 1]?.end ?? start
   while (end < raw.length && /[.!?。！？]/.test(raw[end] ?? '')) end++
-  return { start, end, words: heard.map((w, k) => ({ from: w.start, to: w.end, start: rawWords[first + k]?.start ?? start, end: rawWords[first + k]?.end ?? start })) }
+  const found = heard.map((w, k) => ({ from: w.start, to: w.end, start: rawWords[first + k]?.start ?? start, end: rawWords[first + k]?.end ?? start }))
+  // A "to" or "code" that the markdown itself carries, not one the service
+  // put in: found between its neighbours, so the word's mark can stand on it.
+  const extra: Located['words'] = []
+  const said = allWords(sentence).filter(w => SPOKEN_ONLY.has(w.word))
+  const written = allWords(raw, skip).filter(w => SPOKEN_ONLY.has(w.word))
+  // Before the first word and after the last, only on their own line and in
+  // their own sentence: the sentence beside may end or start with the same word.
+  const firstAt = found[0]?.start ?? start
+  const lastEnd = found[found.length - 1]?.end ?? end
+  const before = Math.max(0, ...[...raw.slice(0, firstAt).matchAll(/[\n.!?。！？]/g)].map(m => (m.index ?? 0) + 1))
+  const stop = raw.slice(lastEnd).search(/[\n.!?。！？]/)
+  const after = stop < 0 ? raw.length : lastEnd + stop
+  const bounds = [Math.max(rawWords[first - 1]?.end ?? 0, before), ...found.map(w => w.start), Math.min(rawWords[first + target.length]?.start ?? raw.length, after)]
+  for (let gap = 0; gap <= found.length; gap++) {
+    // Gap 0 is before the first word found, the last after the last.
+    const lo = gap === 0 ? 0 : (heard[gap - 1]?.end ?? 0)
+    const hi = gap === found.length ? sentence.length : (heard[gap]?.start ?? 0)
+    const mine = said.filter(w => w.start >= lo && w.end <= hi)
+    const theirs = written.filter(w => w.start >= (bounds[gap] ?? 0) && w.end <= (bounds[gap + 1] ?? raw.length))
+    // Before the sentence's first word they are matched from its side, so a
+    // word that ends the sentence before is not taken for one of this one's.
+    const [a, b] = gap === 0 ? [mine.toReversed(), theirs.toReversed()] : [mine, theirs]
+    let k = 0
+    for (const w of a) {
+      const at = gap === 0 || gap === found.length ? (b[k]?.word === w.word ? k : -1) : b.findIndex((r, n) => n >= k && r.word === w.word)
+      if (at < 0) {
+        if (gap === 0 || gap === found.length) break
+        continue
+      }
+      const r = b[at]
+      if (r) extra.push({ from: w.start, to: w.end, start: r.start, end: r.end })
+      k = at + 1
+    }
+  }
+  const all = [...found, ...extra].sort((x, y) => x.from - y.from)
+  const last = all[all.length - 1]
+  if (last && last.end > end) {
+    end = last.end
+    while (end < raw.length && /[.!?。！？]/.test(raw[end] ?? '')) end++
+  }
+  return { start: Math.min(start, all[0]?.start ?? start), end, words: all }
 }
 
 /**
@@ -777,7 +826,13 @@ export const findWord = (at: Located, word: { start: number; end: number }) => {
   const found = inside.length ? inside : at.words.filter(w => w.from < word.start).slice(-1)
   const first = found[0]
   const last = found[found.length - 1]
-  return first && last ? { start: first.start, end: last.end } : undefined
+  if (!first || !last) return undefined
+  if (!inside.length) return { start: first.start, end: last.end }
+  // A word heard is as long in the markdown, so a part of one (a script
+  // written without spaces, where the voice names a few characters) keeps its place in it.
+  const start = first.start + Math.max(0, word.start - first.from)
+  const end = last.end - Math.max(0, last.to - word.end)
+  return end > start ? { start, end } : { start: first.start, end: last.end }
 }
 
 /**
@@ -1726,6 +1781,7 @@ async function drawMessage($: $, e: MessageEvent, raw: string, key: string, lead
   const at = await read($, cursor)
   if (at === null || at.key !== key || !at.text) return next(e)
   const where = findSentence(raw, at.text)
+  if (where) drawnKey = key
   // Only the row being read asks for the word, so only it redraws with each one.
   const heard = where && wordMark() !== 'off' ? await read($, heardWord) : null
   const word = where && heard && heard.key === key && heard.text === at.text ? findWord(where, heard) : undefined
@@ -2026,13 +2082,20 @@ async function runCommand($: $, args: string): Promise<{ text: string }> {
       return { text: (await readLast($)) ? 'Reading the last reply.' : 'No reply to read yet.' }
     case 'highlight': {
       // highlight STYLE [COLOUR], or highlight COLOUR: `highlight underline`, `highlight background #7d1010/#ffffff`, `highlight marker`.
-      const style = STYLES.find(name => name === (rest[0] ?? '').toLowerCase())
-      const colour = rest.slice(style ? 1 : 0).join('')
-      if (!style && !colour) return { text: `Usage: /read-along highlight ${STYLES.join('|')} [COLOUR], where COLOUR is ${Object.keys(COLOURS).join(', ')} or your own, such as #7d1010/#ffffff` }
-      if (colour) await setColour($, colour)
-      if (style) await setStyle($, style)
-      const chosen = chosenHighlight()
-      return { text: `Highlight: ${chosen.style}${chosen.style === 'reverse' || chosen.style === 'none' ? '' : `, ${chosen.colour}`}.` }
+      // The style first or last: `highlight underline marker`, `highlight marker underline`.
+      const styleAt = [0, rest.length - 1].find(k => STYLES.some(name => name === (rest[k] ?? '').toLowerCase())) ?? -1
+      const style = STYLES.find(name => name === (rest[styleAt] ?? '').toLowerCase())
+      const colour = rest.filter((_, k) => k !== styleAt).join('')
+      const usage = `Usage: /read-along highlight ${STYLES.join('|')} [COLOUR], where COLOUR is ${Object.keys(COLOURS).join(', ')} or your own, such as #7d1010/#ffffff`
+      if (!style && !colour) return { text: usage }
+      // A plain word may be a colour's name (`yellow`), but one a letter or two from a style is a slip.
+      const meant = !style && !hasOwn(COLOURS, colour.toLowerCase()) ? STYLES.find(name => distance(name, colour.toLowerCase()) <= 2) : undefined
+      if (meant) return { text: `"${colour}" is not a style or a colour: did you mean ${meant}? ${usage}` }
+      if (colour && !isColour(colour)) return { text: `"${colour}" is not a style or a colour. ${usage}` }
+      // The options are fixed while this runs, so the answer is what was asked for, not a second look at them.
+      const chosen = await setHighlight($, { ...(style ? { style } : {}), ...(colour ? { colour } : {}) })
+      if (chosen.style !== 'reverse' && chosen.style !== 'none') return { text: `Highlight: ${chosen.style}, ${chosen.colour}.` }
+      return { text: `Highlight: ${chosen.style}.${colour ? ` It takes no colour: ${chosen.colour} is kept for the line's mark, the word's block, and for background, underline or bold.` : ''}` }
     }
     case 'speed': {
       const speed = Number(arg)
@@ -2109,10 +2172,11 @@ async function runCommand($: $, args: string): Promise<{ text: string }> {
   }
 }
 
-/** Saves one of the plugin's settings at once, and says so where that is refused (a setting an organization holds). */
-async function setOption($: $, key: string, value: string | boolean) {
+/** Saves one of the plugin's settings at once, and says so where that is refused (a setting an organization holds). True when it was saved. */
+async function setOption($: $, key: string, value: string | boolean): Promise<boolean> {
   const { deny } = await $.config.set({ key: `read-along.${key}`, value })
   if (deny) $.ui.toast(`Read-along: ${key} not saved (${deny})`)
+  return !deny
 }
 
 /**
@@ -2141,27 +2205,64 @@ async function loadOwnColour($: $) {
   }
 }
 
-/**
- * Sets the sentence's style. A colour that `highlight` itself held (0.9.2
- * and before) moves to its own setting first, so the style takes its place
- * without losing it.
- */
-async function setStyle($: $, style: HighlightStyle) {
-  const { colour } = chosenHighlight()
-  if (colour !== str('highlightColor', 'accent')) await setOption($, 'highlightColor', colour)
-  await setOption($, 'highlight', style)
+/** How many letters apart two words are (added, dropped or changed). */
+export const distance = (a: string, b: string): number => {
+  let row = Array.from({ length: b.length + 1 }, (_, k) => k)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min((row[j] ?? 0) + 1, (next[j - 1] ?? 0) + 1, (row[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1))
+    row = next
+  }
+  return row[b.length] ?? 0
 }
 
+/**
+ * What may be typed as a colour: a name from COLOURS or another colour's
+ * name (`yellow`, a theme colour), a hex colour, hex colours joined by `>`,
+ * each optionally with a text colour after a slash. Anything else (`#7d10`,
+ * a sentence) is refused rather than kept.
+ */
+export const isColour = (value: string): boolean => {
+  const part = String.raw`(?:#[0-9a-f]{3}|#[0-9a-f]{6}|(?:ansi:)?[a-z][a-z0-9]*|(?:rgb|ansi256)\([0-9, ]+\))`
+  return new RegExp(`^${part}(?:\\s*>\\s*${part})*(?:\\s*/\\s*${part})?$`, 'i').test(value.trim())
+}
+
+/**
+ * Sets the sentence's style, its colour or both, and answers what is now in
+ * force. The options are read once, before the first write: they are fixed
+ * for this run of the mod, and a write reloads it. A colour that `highlight`
+ * itself held (0.9.2 and before) moves to its own setting first, so the
+ * style takes its place without losing it; if that write is refused, the
+ * colour stays where it was.
+ */
+async function setHighlight($: $, want: { style?: HighlightStyle; colour?: string }): Promise<{ style: HighlightStyle; colour: string }> {
+  const now = chosenHighlight()
+  const held = str('highlight', 'reverse').trim().toLowerCase()
+  const isLegacy = held !== '' && !STYLES.some(name => name === held)
+  const next = { style: want.style ?? now.style, colour: want.colour?.trim() || now.colour }
+  const isKept = next.colour === str('highlightColor', 'accent') || (await setOption($, 'highlightColor', next.colour))
+  if (want.colour && isKept) {
+    await rememberOwn($, now.colour)
+    await rememberOwn($, next.colour)
+  }
+  if (!isKept && isLegacy) return now
+  const isStyled = held === next.style || (await setOption($, 'highlight', next.style))
+  // A colour still held in `highlight` goes on winning over the one just kept.
+  if (!isStyled && isLegacy) return now
+  return { style: isStyled ? next.style : now.style, colour: isKept ? next.colour : now.colour }
+}
+
+const setStyle = ($: $, style: HighlightStyle) => setHighlight($, { style })
+
 /** Sets the highlight's colour, by name or one's own, and keeps one's own to offer again. */
-async function setColour($: $, value: string) {
+async function setColour($: $, value: string, isTyped = true) {
   const colour = value.trim()
   if (!colour) return
-  const chosen = chosenHighlight()
-  await rememberOwn($, chosen.colour)
-  await rememberOwn($, colour)
-  await setOption($, 'highlightColor', colour)
-  // A colour that `highlight` itself held would still win: the style takes its place.
-  if (!STYLES.some(style => style === str('highlight', 'reverse').trim().toLowerCase())) await setOption($, 'highlight', chosen.style)
+  if (isTyped && !isColour(colour)) {
+    $.ui.toast(`Read-along: "${colour}" is not a colour. Try a name, #7d1010, or #7d1010/#ffffff`)
+    return
+  }
+  await setHighlight($, { colour })
 }
 
 /** A sample read in the settings pane: its middle sentence is the one heard, `being` the word. */
@@ -2197,9 +2298,9 @@ async function highlightRows($: $, e: RenderInput<'Pane'>): Promise<RenderElemen
     <Box key="look" flexDirection="column">
       <Text weight="bold">Highlight</Text>
       {row('Sentence:', STYLES.map(v => <Button key={`style-${v}`} label={v} variant={pick(style === v)} onPress={() => setStyle($, v)} />))}
-      {row('Colour:', [
+      {row(style === 'reverse' || style === 'none' ? `Colour (with ${style}, for the line's mark and the word's block):` : 'Colour:', [
         ...Object.keys(COLOURS).map(v => <Button key={`colour-${v}`} label={v} variant={pick(named === v)} onPress={() => setColour($, v)} />),
-        ...(own ? [<Button key="colour-own" label={`yours: ${own}`} variant={pick(named === null)} onPress={() => setColour($, own)} />] : []),
+        ...(own ? [<Button key="colour-own" label={`yours: ${own}`} variant={pick(named === null)} onPress={() => setColour($, own, false)} />] : []),
       ])}
       <Input key="colour-new" label="Your own colour" placeholder="#7d1010, or #7d1010/#ffffff to set the text's colour too" submitLabel="use" onSubmit={value => setColour($, value)} />
       {row('Word being heard:', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />))}

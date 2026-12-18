@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import wave
 from array import array
 from io import BytesIO
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "service"))
 
@@ -301,15 +303,110 @@ class Words(unittest.TestCase):
         job.words[0] = [(0.0, 0, 3), (0.5, 4, 7), (1.0, 8, 14)]
         p.job, p.state = job, "playing"
         p.run_offsets = [(0.0, 0)]
-        p.run_started = time.time() - 0.6
-        self.assertEqual(p.status()["word"], [4, 7])
-        job.speed = 2.0  # the same wall-clock time is twice as far into the speech
-        self.assertEqual(p.status()["word"], [8, 14])
-        p.state = "paused"
-        self.assertIsNone(p.status()["word"])
-        del job.words[0]
-        p.state = "playing"
-        self.assertIsNone(p.status()["word"])  # not made yet: no word, and no error
+        p.run_started = 1000.0
+        with mock.patch.object(speakd.time, "time", return_value=1000.6):  # 0.6 s in, whatever the machine's pace
+            self.assertEqual(p.status()["word"], [4, 7])
+            job.speed = 2.0  # the same wall-clock time is twice as far into the speech
+            self.assertEqual(p.status()["word"], [8, 14])
+            p.state = "paused"
+            self.assertIsNone(p.status()["word"])
+            del job.words[0]
+            p.state = "playing"
+            self.assertIsNone(p.status()["word"])  # not made yet: no word, and no error
+
+    def test_a_script_without_spaces_keeps_the_engines_spans_and_gets_no_guess(self):
+        sentence = "これは日本語の文です、とても長い文章になります。"
+        self.assertEqual(speakd.whole_words(sentence, [(0.1, 0, 3), (0.5, 3, 6), (1.0, 8, 10)]), [(0.1, 0, 3), (0.5, 3, 6), (1.0, 8, 10)])
+        self.assertEqual(speakd.guess_words(sentence, tone(3.0)), [])
+        self.assertEqual(speakd.whole_words("One two.", [(0.1, 1, 2)]), [(0.1, 0, 3)])  # a spaced script: the whole word, as before
+        mixed = "The word 日本 means Japan and is written with two characters."
+        self.assertEqual(len(speakd.guess_words(mixed, tone(4.0))), 11)  # one such term: still a spaced sentence
+
+    def test_marks_that_name_too_few_of_the_words_give_way_to_a_guess(self):
+        class Lost(FakeEngines):
+            def stream(self, voice, text):
+                yield tone(2.0)
+                yield [(0.1, 0, 3)]  # one word of six
+
+        p = speakd.Player()
+        p.engines = Lost()
+        job = speakd.Job({"text": "One two three four five six."})
+        p.synth(job, 0)
+        self.assertEqual(len(job.words[0]), 6)
+
+    def test_a_voice_come_back_to_has_its_own_word_times_again(self):
+        class Two(FakeEngines):
+            voice = "a"
+
+            def resolve(self, wanted, group):
+                return self.voice
+
+            def stream(self, voice, text):
+                yield tone(2.0 if voice == "a" else 4.0)
+
+        p = speakd.Player()
+        p.engines = Two()
+        job = speakd.Job({"text": "One two three four."})
+        p.synth(job, 0)
+        first = list(job.words[0])
+        p.engines.voice = "b"
+        p.synth(job, 0)
+        self.assertNotEqual(job.words[0], first)
+        p.engines.voice = "a"
+        p.synth(job, 0)  # from the cache
+        self.assertEqual(job.words[0], first)
+        self.assertEqual(job.durations[0], 2.0)
+
+    def test_a_drop_without_a_key_ends_nothing(self):
+        p = speakd.Player()
+        p.engines = FakeEngines()
+        job = speakd.Job({"text": "One two three."})
+        p.job, p.state = job, "paused"
+        p.control({"action": "drop", "key": ""})
+        self.assertIs(p.job, job)
+
+    def test_kokoros_token_times_become_marks(self):
+        T = types.SimpleNamespace
+        k = engines.Kokoro()
+        k.backend = lambda: "torch"
+        A = lambda n: T(numpy=lambda: [0.0] * n)
+        tokens = [T(text="I", start_ts=0.1), T(text="paid", start_ts=0.2), T(text="a", start_ts=0.4), T(text="lot", start_ts=None), T(text=",", start_ts=0.6), T(text="in", start_ts=0.7)]
+        k._pipe = lambda lang: (lambda text, voice, speed: [T(audio=A(24000), tokens=tokens), T(audio=None, tokens=[]), T(audio=A(12000), tokens=[T(text="Next", start_ts=0.05)])])
+        fake_numpy = T(concatenate=lambda chunks: [x for chunk in chunks for x in chunk])
+        with mock.patch.dict(sys.modules, {"numpy": fake_numpy}), mock.patch.object(engines, "float_to_pcm", lambda samples: b"\0\0" * len(samples)):
+            audio, marks = list(k.stream("I paid a lot, in. Next", "af_heart"))
+        self.assertEqual(marks, [(0.1, 0, 1), (0.2, 2, 6), (0.4, 7, 8), (0.7, 14, 16), (1.05, 18, 22)])  # the second piece after the first's 1 s
+
+    def test_a_kokoro_token_the_text_lacks_does_not_match_far_ahead(self):
+        T = types.SimpleNamespace
+        k = engines.Kokoro()
+        k.backend = lambda: "torch"
+        text = "It costs $5 and a good deal more than that, five in all."
+        tokens = [T(text=w, start_ts=0.1 * n) for n, w in enumerate(["It", "costs", "five", "dollars", "and", "a", "good"])]
+        k._pipe = lambda lang: (lambda text, voice, speed: [T(audio=T(numpy=lambda: [0.0] * 24000), tokens=tokens)])
+        fake_numpy = T(concatenate=lambda chunks: [x for chunk in chunks for x in chunk])
+        with mock.patch.dict(sys.modules, {"numpy": fake_numpy}), mock.patch.object(engines, "float_to_pcm", lambda samples: b"\0\0" * len(samples)):
+            audio, marks = list(k.stream(text, "af_heart"))
+        self.assertEqual([text[a:b] for _, a, b in marks], ["It", "costs", "and", "a", "good"])  # "five" is not taken from the sentence's end
+        # Past a long stretch with no token of its own (a path), the search finds its place again.
+        text = "See /home/someone/projects/a-long-folder/plugin/service for the engines and the rest."
+        tokens = [T(text=w, start_ts=0.1 * n) for n, w in enumerate(["See", "slash", "home", "slash", "someone", "slash", "projects", "for", "the", "engines", "and", "the", "rest"])]
+        with mock.patch.dict(sys.modules, {"numpy": fake_numpy}), mock.patch.object(engines, "float_to_pcm", lambda samples: b"\0\0" * len(samples)):
+            audio, marks = list(k.stream(text, "af_heart"))
+        self.assertEqual([text[a:b] for _, a, b in marks][-6:], ["for", "the", "engines", "and", "the", "rest"])
+
+    def test_the_windows_reply_carries_the_path_and_the_marks(self):
+        w = engines.Windows()
+        with tempfile.TemporaryDirectory() as d:
+            for said, want in (("0.263:0:6,0.575:7:4", [[(0.263, 0, 6), (0.575, 7, 11)]]), ("", [])):
+                path = os.path.join(d, "x.pcm")
+                with open(path, "wb") as f:
+                    f.write(b"\1\0" * 10)
+                w._ask = lambda req: "OK C:\\t\\x.pcm|" + said
+                with mock.patch.object(engines.subprocess, "run", return_value=types.SimpleNamespace(stdout=path + "\n")):
+                    out = list(w.stream("Hello you", ""))
+                self.assertEqual(out[0], b"\1\0" * 10)
+                self.assertEqual(out[1:], want)  # no marks (no compiler on that machine): the speech alone
 
 
 class Making(unittest.TestCase):

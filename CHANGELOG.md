@@ -30,7 +30,8 @@
 - Mark the word being heard, optional: underlined, bold or on a block of
   colour inside the sentence. The Windows voices and Kokoro on PyTorch say
   when each word starts; for other voices the service works it out from the
-  sound, usually to within a word.
+  sound, usually to within a word. A script written without spaces
+  (Japanese, Chinese, Thai) needs a voice that reports its words.
 - Two more settings for the read: mark the line with a bar in the margin or
   a frame, and dim the rest of the message. The settings pane has them all,
   over a sample drawn in the look chosen.

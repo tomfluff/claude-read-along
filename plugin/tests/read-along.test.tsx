@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { COLOURS, factoryDefaults, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
+import { COLOURS, distance, factoryDefaults, isColour, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -135,7 +135,7 @@ test('the style and the colour are set apart: a style keeps the colour, a colour
   expect(paintOf('background', '#000000>#ffffff>#000000/#ff0000')).toEqual({ gradient: ['#000000', '#ffffff', '#000000'], color: '#ff0000' })
   expect(paintAt(paintOf('underline', '#000000>#ffffff'), 1)).toEqual({ underline: true, color: '#ffffff' })
   expect(paintOf('background', 'red>blue')).toEqual({ backgroundColor: 'red' })
-  for (const style of STYLES) for (const name of Object.keys(COLOURS)) expect(parseColour(name).stops.length).toBeGreaterThan(0)
+  for (const style of STYLES) for (const name of Object.keys(COLOURS)) expect(Object.keys(sentencePaint(style, name)).length > 0).toBe(style !== 'none')
 })
 
 test('a highlight from 0.9.2, which held the colour itself, is still a background in that colour', async () => {
@@ -431,35 +431,124 @@ test('looks: with the word unmarked, no word is kept, so no row redraws for one'
   expect(words).toEqual([])
 })
 
-test('looks: the word is asked for several times a second, only while it is marked, and written only when it changes', { options: { highlightWord: 'underline' } }, async ($, on) => {
+/** A read of `reply` playing, its row on screen: what the clocks ask and the words they write. */
+const wordClock = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], isOnScreen = true) => {
   const clock = mock.clock(on)
   mock.env(on, { USER: 'tester' })
-  let asked = 0
-  let word: [number, number] = [0, 5]
-  const words: unknown[] = []
+  const reply = 'First item here. Second.'
+  const seen = { asked: 0, state: 'playing', word: [0, 5] as [number, number] | null, words: [] as unknown[], key: messageKey('a', reply), clock }
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('http.fetch', async ($, e) => {
-    if (e.url.endsWith('/status')) asked += 1
-    const status = e.url.endsWith('/status') ? { state: 'playing', key: 'a:1', label: 'reply', text: 'First item here.', word, sentence: 0, sentences: 1, queue: 0 } : { state: 'idle', queue: 0 }
+    if (e.url.endsWith('/status')) seen.asked += 1
+    const status = e.url.endsWith('/status') ? { state: seen.state, key: seen.key, label: 'reply', text: 'First item here.', word: seen.state === 'playing' ? seen.word : null, sentence: 0, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
   })
   on('state.set', { plugin: 'read-along', key: 'word' }, async ($, e, next) => {
-    words.push(e.value)
+    seen.words.push(e.value)
     return next(e)
   })
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
   on('ui.status', async () => ({ value: undefined }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await clock.advance(3300) // the slow clock finds the read
-  const before = asked
-  await clock.advance(1400)
-  expect(asked - before).toBeGreaterThan(8) // every 140 ms, where the slow clock alone asks every 400
-  expect(words).toEqual([{ key: 'a:1', text: 'First item here.', start: 0, end: 5 }]) // the same word: one write
-  word = [6, 10]
-  await clock.advance(200)
-  expect(words.at(-1)).toEqual({ key: 'a:1', text: 'First item here.', start: 6, end: 10 })
-  expect(words.length).toBe(2)
+  if (isOnScreen) await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: reply, isFirstOfReply: true }, viewport: { columns: 80, rows: 44, isFullscreen: true }, requestId: 'clock' })
+  return seen
+}
+
+test('looks: the word is asked for several times a second, only while it is marked, and written only when it changes', { options: { highlightWord: 'underline' } }, async ($, on) => {
+  const seen = await wordClock($, on)
+  const before = seen.asked
+  await seen.clock.advance(1400)
+  expect(seen.asked - before).toBeGreaterThan(8) // every 140 ms, where the slow clock alone asks every 400
+  expect(seen.words).toEqual([{ key: seen.key, text: 'First item here.', start: 0, end: 5 }]) // the same word: one write
+  seen.word = [6, 10]
+  await seen.clock.advance(200)
+  expect(seen.words.at(-1)).toEqual({ key: seen.key, text: 'First item here.', start: 6, end: 10 })
+  expect(seen.words.length).toBe(2)
+})
+
+test('looks: with the word unmarked the fast clock asks nothing', async ($, on) => {
+  const seen = await wordClock($, on)
+  const before = seen.asked
+  await seen.clock.advance(1400)
+  expect(seen.asked - before).toBeLessThan(6) // the 400 ms clock alone
+  expect(seen.words).toEqual([])
+})
+
+test('looks: a paused read clears the word and stops the fast clock', { options: { highlightWord: 'underline' } }, async ($, on) => {
+  const seen = await wordClock($, on)
+  await seen.clock.advance(600)
+  seen.state = 'paused'
+  await seen.clock.advance(900)
+  expect(seen.words.at(-1)).toBe(null)
+  const before = seen.asked
+  await seen.clock.advance(1400)
+  expect(seen.asked - before).toBeLessThan(6)
+})
+
+test("looks: a read whose message is not on this session's screen is not asked about several times a second", { options: { highlightWord: 'underline' } }, async ($, on) => {
+  const seen = await wordClock($, on, false)
+  const before = seen.asked
+  await seen.clock.advance(1400)
+  expect(seen.asked - before).toBeLessThan(6)
+})
+
+test('looks: the word is found past characters that take two UTF-16 units', { options: { highlight: 'background', highlightColor: '#7d1010/#ffffff', highlightWord: 'underline' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'The 𝒳𝒴𝒵 value here. Second.', 'The 𝒳𝒴𝒵 value here.', 'astral', 80, [8, 13]) // code points, as the service counts
+  expect(drawn).toContain('"underline":true},"children":["value"]')
+})
+
+test('a word the service may put in ("to", "code") is found when the markdown itself carries it', async () => {
+  const raw = 'Earlier text to.\n\nTo run the `code` block, go **to** the page. Next one.'
+  const sentence = 'To run the code block, go to the page.'
+  const where = findSentence(raw, sentence)
+  if (!where) throw new Error('not found')
+  expect(raw.slice(where.start, where.end)).toBe('To run the `code` block, go **to** the page.')
+  const at = (text: string, from = 0) => {
+    const start = sentence.indexOf(text, from)
+    const found = findWord(where, { start, end: start + text.length })
+    return found && raw.slice(found.start, found.end)
+  }
+  expect(at('To')).toBe('To')
+  expect(at('code')).toBe('code')
+  expect(at('block,')).toBe('block')
+  expect(at('to', 5)).toBe('to')
+  // An arrow the service says as "to" is not in the markdown: the mark stays on the word before.
+  const arrow = findSentence('Go from A → B now.', 'Go from A to B now.')
+  if (!arrow) throw new Error('not found')
+  const b = findWord(arrow, { start: 10, end: 12 })
+  expect(b && 'Go from A → B now.'.slice(b.start, b.end)).toBe('A')
+  // A word the service put in at a sentence's edge is not taken from the line or the sentence beside it.
+  for (const [text, heard, want] of [
+    ['Here is the link:\n\nhttps://example.com/x is the page.', 'link is the page.', 'is the page.'],
+    ['Go from A →\n\nTo the page we go.', 'Go from A to', 'Go from A'],
+    ['Move it. To B → and on.', 'To B to and on.', 'To B → and on.'],
+  ] as const) {
+    const found = findSentence(text, heard)
+    expect(found && text.slice(found.start, found.end)).toBe(want)
+  }
+})
+
+test('a part of a word written without spaces keeps its place in the markdown', async () => {
+  const raw = '次に、これは日本語の文です。**次の文。**'
+  const sentence = 'これは日本語の文です。'
+  const where = findSentence(raw, sentence)
+  if (!where) throw new Error('not found')
+  const at = findWord(where, { start: 3, end: 6 })
+  expect(at && raw.slice(at.start, at.end)).toBe('日本語')
+})
+
+test('what may be typed as a colour', async () => {
+  for (const ok of ['marker', 'yellow', '#7d1010', '#abc', '#7d1010/#ffffff', '#ff5f6d>#ffc371', '#ff5f6d > #ffc371 / #1a1a1a', 'suggestion/inverseText', 'rgb(1,2,3)']) expect(isColour(ok)).toBe(true)
+  for (const bad of ['', '#7d10', 'two words', '/', '>', '#12345g', 'a/b/c', 'no!']) expect(isColour(bad)).toBe(false)
+  expect(isColour('ansi:red')).toBe(true)
+  // The command takes a word a letter or two from a style for a slip, not a colour.
+  expect(distance('underline', 'undrline')).toBe(1)
+  expect(distance('bold', 'blod')).toBe(2)
+  expect(distance('reverse', 'yellow')).toBeGreaterThan(2)
+  for (const name of Object.keys(COLOURS)) for (const style of STYLES) expect(distance(style, name)).toBeGreaterThan(2)
 })
 
 test('looks: a gradient runs along the sentence, a bar marks the line, the rest dims', { options: { highlight: 'background', highlightColor: 'sunset', highlightMark: 'bar', dimRest: true } }, async ($, on) => {
@@ -671,6 +760,11 @@ test('the settings show the styles, colours and marks, each saved at once, over 
 test("a colour of one's own is typed in the settings, and stays on offer after another is chosen", { options: { highlight: 'underline', highlightColor: '#7d1010/#ffffff' } }, async ($, on) => {
   const sets: { key: string; value: unknown }[] = []
   const kept: unknown[] = []
+  const toasts: string[] = []
+  on('ui.toast', async ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('config.set', async ($, e) => {
     sets.push({ key: e.key, value: e.value })
     return { value: e.value }
@@ -690,6 +784,26 @@ test("a colour of one's own is typed in the settings, and stays on offer after a
   expect(JSON.stringify(await ui.drawn())).toContain('"label":"yours: #7d1010/#ffffff"') // this drawing's options are the test's own, unchanged
   await ui.input({ key: 'colour-new', text: '   ', kind: 'submit' }) // nothing typed: nothing set
   expect(sets.length).toBe(2)
+  await ui.input({ key: 'colour-new', text: '#7d10', kind: 'submit' }) // not a colour: said, not kept
+  expect(sets.length).toBe(2)
+  expect(kept.length).toBe(2)
+  expect(toasts.some(t => t.includes('"#7d10" is not a colour'))).toBe(true)
+})
+
+test('a 0.9.2 colour stays in the highlight setting when its move to the colour setting is refused', { options: { highlight: '#7d1010/#ffffff' } }, async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  on('config.set', async ($, e) => {
+    if (e.key === 'read-along.highlightColor') return { deny: 'held by your organization' }
+    sets.push({ key: e.key, value: e.value })
+    return { value: e.value }
+  })
+  on('ui.toast', async () => ({ value: undefined }))
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'style-underline' })
+  await ui.press({ key: 'colour-marker' })
+  expect(sets).toEqual([]) // `highlight` still holds the colour
+  await ui.press({ key: 'colour-own' }) // the colour in force is offered as it is, whatever its form
+  expect(sets).toEqual([])
 })
 
 test('a style chosen over a colour that 0.9.2 kept in the highlight setting keeps that colour', { options: { highlight: '#7d1010/#ffffff' } }, async ($, on) => {
