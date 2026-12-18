@@ -27,8 +27,9 @@ Claude explains something. It is not a screen reader and doesn't replace one.
 - **Play any message.** Hover a message for its play, speed and voice
   buttons.
 - **Follow the highlight.** The sentence being spoken is highlighted in the
-  message, in a look you pick: reverse video, theme colours, a highlighter,
-  gradients, with a bar or frame beside the line and the rest dimmed.
+  message, in a style and colour you pick (a background, an underline, bold,
+  or reverse video), and so is the word being heard if you like, with a bar
+  or frame beside the line and the rest dimmed.
 - **A player above the prompt.** Pause, stop, skip back or forward, and
   change speed and voice.
 - **Auto-read.** Have each reply read when it arrives, or every update Claude
@@ -220,7 +221,9 @@ All in `/config` under read-along.
 | Say numbers and symbols as words | off | Optional: asks Claude Haiku how to say a message's numbers and symbols before reading it. See [below](#numbers-and-symbols-as-words). |
 | Say when Claude waits for your permission | off | Says "Claude is waiting for your permission" when a permission prompt opens, after anything being read. Leave it off if another mod already alerts you. |
 | Read code blocks | off | Off says "code block" instead. |
-| Highlight | `reverse` | How the sentence being read looks. `reverse` swaps text and background colours, which works on any theme; `accent` and `soft` use your theme's colours; `marker` is a yellow highlighter; `sunset`, `ocean` and `aurora` are gradients; `underline` and `bold` leave the background alone. Or colours of your own: `yellow`, `#f1fa8c/#282a36` (background/text), `#ff5f6d>#ffc371` (a gradient). The settings pane shows each on a sample. |
+| Highlight style | `reverse` | How the sentence being read is marked: `background` (on the highlight colour), `underline` or `bold` (the text in that colour), `reverse` (swaps text and background colours, which works on any theme and takes no colour), or `none`. The settings pane shows each on a sample. |
+| Highlight colour | `accent` | The colour the style uses. `accent`, `soft`, `orange`, `green`, `red` and `plain` are your theme's colours; `marker` is a yellow highlighter; `sunset`, `ocean` and `aurora` are gradients. Or a colour of your own, typed in the settings pane or with `/read-along highlight`: `#7d1010`, `#7d1010/#ffffff` (the text's colour too), `#ff5f6d>#ffc371` (a gradient). The pane keeps your own colour on offer after you pick another. |
+| Mark the word being heard | off | `underline` or `bold` on top of the sentence's look, or `block`, the word on a block of colour. See [the word being heard](#the-word-being-heard). |
 | Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
 | Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
@@ -252,6 +255,23 @@ main=kokoro:af_heart, kokoro:bf_emma, mac:Samantha; ja=kokoro:jf_alpha; he=mac:C
 
 If your Latin-script text isn't English, tell `auto` which language it is:
 `python3 <plugin folder>/service/setup.py language es`.
+
+### The word being heard
+
+With "mark the word being heard" on, the word moves through the sentence as
+it is spoken. The Windows voices and Kokoro on PyTorch say when each word
+starts, and read-along uses that. For the other voices (Kokoro's default
+ONNX build, eSpeak NG, macOS, Pocket TTS) the service works the times out
+from the sound: where the speech starts and ends, the pauses at commas, and
+each word's length. Measured against word-by-word alignment of 24 sentences,
+that guess was on the right word or the one beside it 92% of the time, so
+expect the mark to run a word early or late now and then with those voices.
+
+Bold needs a bold font: a terminal whose font has no bold weight installed
+draws a faint bold of its own making. Gradients run smoothly where the
+terminal draws true colour. Inside tmux Claude Code draws 256 colours unless
+`CLAUDE_CODE_TMUX_TRUECOLOR=1` is set in its environment, and a gradient
+shows as a few blocks.
 
 ### Numbers and symbols as words
 

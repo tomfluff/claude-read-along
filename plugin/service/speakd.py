@@ -23,6 +23,7 @@ started it.
 from __future__ import annotations
 
 import argparse
+import array
 import json
 import os
 import re
@@ -123,6 +124,134 @@ def spoken(sentence: str, pairs: list[tuple[str, str]]) -> str:
     table = dict(pairs)
     pattern = re.compile("|".join(re.escape(w) for w, _ in pairs))
     return pattern.sub(lambda m: table[m.group(0)], sentence)
+
+
+# -- when each word is said, for the mark on the word being heard
+
+WORD = re.compile(r"\S+")
+WORD_LEAD = 0.08  # seconds the mark runs ahead, about half the mod's wait between two looks
+
+
+def spoken_map(sentence: str, pairs: list[tuple[str, str]]):
+    """The sentence as spoken, and a function from a character's place in the
+    spoken text to that character's (start, end) in the sentence: inside a
+    swapped form, the written form's whole span."""
+    if not pairs:
+        return sentence, lambda at: (at, at + 1)
+    table = dict(pairs)
+    pattern = re.compile("|".join(re.escape(w) for w, _ in pairs))
+    out, swaps, last, grown = [], [], 0, 0  # swaps: (spoken start, spoken end, written start, written end)
+    for m in pattern.finditer(sentence):
+        out.append(sentence[last:m.start()])
+        said = table[m.group(0)]
+        swaps.append((m.start() + grown, m.start() + grown + len(said), m.start(), m.end()))
+        out.append(said)
+        grown += len(said) - (m.end() - m.start())
+        last = m.end()
+    out.append(sentence[last:])
+
+    def written(at: int):
+        shift = 0
+        for s0, s1, w0, w1 in swaps:
+            if at < s0:
+                break
+            if at < s1:
+                return w0, w1
+            shift = w1 - s1
+        return at + shift, at + shift + 1
+
+    return "".join(out), written
+
+
+def whole_words(sentence: str, marks) -> list[tuple[float, int, int]]:
+    """Marks widened to the sentence's whole words (what stands between
+    spaces), in order of time, one mark a word: its earliest."""
+    words = [(m.start(), m.end()) for m in WORD.finditer(sentence)]
+    out: list[tuple[float, int, int]] = []
+    for seconds, start, end in sorted(marks):
+        hit = [w for w in words if w[0] < max(end, start + 1) and w[1] > start]
+        if not hit:
+            continue
+        span = (hit[0][0], hit[-1][1])
+        if out and (out[-1][1], out[-1][2]) == span:
+            continue
+        out.append((seconds, *span))
+    return out
+
+
+def word_weights(sentence: str, say=lambda word: word):
+    """(start, end, weight, pause) for each written word: the weight is about
+    how long it takes to say (its letters as spoken, a digit as a short word
+    of its own), the pause what follows it. Fitted to twenty-four sentences
+    of two voices timed by WhisperX."""
+    out: list[tuple[int, int, float, float]] = []
+    for m in WORD.finditer(sentence):
+        said = say(m.group(0))
+        weight = sum(c.isalpha() for c in said) + 2.0 * sum(c.isdigit() for c in said)
+        pause = 6.0 if re.search(r"[,;:.!?…—–]['\")\]]*$", said) else 0.0
+        if weight == 0 and out:  # a dash or another mark alone: a pause after the word before
+            out[-1] = (*out[-1][:3], max(out[-1][3], 6.0))
+            continue
+        out.append((m.start(), m.end(), float(weight), pause))
+    return out
+
+
+def silences(audio: bytes, least=0.12, floor=0.03):
+    """(lead, trail, [(start, end)]) in seconds: the silence that opens and
+    closes the speech, and each pause inside it of at least `least`."""
+    samples = array.array("h")
+    samples.frombytes(audio[: len(audio) // 2 * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    step = RATE // 100
+    peaks = [max(max(samples[i:i + step]), -min(samples[i:i + step])) for i in range(0, len(samples), step)]
+    if not peaks or max(peaks) == 0:
+        return 0.0, 0.0, []
+    loud = [peak > max(peaks) * floor for peak in peaks]
+    first, last = loud.index(True), len(loud) - 1 - loud[::-1].index(True)
+    inner, k = [], first
+    while k <= last:
+        if loud[k]:
+            k += 1
+            continue
+        end = k
+        while not loud[end]:
+            end += 1
+        if (end - k) / 100 >= least:
+            inner.append((k / 100, end / 100))
+        k = end
+    return first / 100, (len(peaks) - 1 - last) / 100, inner
+
+
+def spread(words, start: float, end: float, is_last=False):
+    """The words' starts across a stretch of speech, each taking its weight's
+    share; a word's pause follows it, but for the last word of the speech."""
+    total = sum(w + p for _, _, w, p in words) - (words[-1][3] if is_last else 0)
+    out, done = [], 0.0
+    for s, e, w, p in words:
+        out.append((start + (end - start) * done / (total or 1), s, e))
+        done += w + p
+    return out
+
+
+def guess_words(sentence: str, audio: bytes, say=lambda word: word) -> list[tuple[float, int, int]]:
+    """When each word starts, for an engine that doesn't say: the words share
+    the speech by weight, between the silence at its ends. Where the pauses
+    heard match the text's punctuation one for one, each stretch between two
+    pauses is shared on its own, which keeps a long sentence from drifting."""
+    words = word_weights(sentence, say)
+    if not words:
+        return []
+    lead, trail, inner = silences(audio)
+    end = len(audio) / 2 / RATE - trail
+    breaks = [k for k, word in enumerate(words[:-1]) if word[3] > 0]
+    if not inner or len(inner) != len(breaks):
+        return spread(words, lead, end, True)
+    out, start, k0 = [], lead, 0
+    for (pause_start, pause_end), k in zip(inner, breaks):
+        out += spread([(s, e, w, 0.0) for s, e, w, _ in words[k0:k + 1]], start, pause_start)
+        start, k0 = pause_end, k + 1
+    return out + spread([(s, e, w, 0.0) for s, e, w, _ in words[k0:]], start, end)
 
 
 def split_sentences(text: str) -> list[str]:
@@ -301,6 +430,7 @@ class Job:
         # Written forms to say otherwise (numbers, symbols), from the mod's rewrite for speech.
         self.say = say_pairs(req.get("say"))
         self.durations: dict[int, float] = {}  # 1x seconds per sentence, once synthesized
+        self.words: dict[int, list[tuple[float, int, int]]] = {}  # per sentence: (1x seconds in, start, end) of each word
         self.cache: dict[tuple, bytes] = {}
         self.making = threading.Lock()  # one sentence made at a time, so none is made twice
         self.made_all = False  # every sentence from the run's start is made: time to make the next read's
@@ -343,10 +473,14 @@ class Player:
                 return job.cache[key]
             if not voice:
                 raise RuntimeError("no voice installed for this language; see /read-along doctor")
-            text = spoken(sentence, job.say)
+            text, written = spoken_map(sentence, job.say)
             parts: list[bytes] = []
+            marks = None
             try:
                 for part in self.engines.stream(voice, text):
+                    if isinstance(part, list):  # when each word is said, from an engine that knows
+                        marks = part
+                        continue
                     parts.append(part)
                     if piece:
                         piece(part)
@@ -357,10 +491,18 @@ class Player:
                     raise
                 log(f"{voice} failed, using {fallback}:", err)
                 self.error = f"{voice} failed ({err}); using {fallback}."
-                audio = self.engines.synth(fallback, text)
+                audio, marks = self.engines.synth(fallback, text), None
             job.cache[key] = audio
             seconds = len(audio) / 2 / RATE
             job.durations[i] = seconds
+            try:
+                # The engine's own marks, in the written sentence's places, if they
+                # make sense (in order, inside the speech); else a guess from the sound.
+                told = whole_words(sentence, [(t, written(a)[0], written(max(a, b - 1))[1]) for t, a, b in marks or []])
+                is_sound = len(told) > 0 and all(0 <= t < seconds for t, _, _ in told)
+                job.words[i] = told if is_sound else guess_words(sentence, audio, lambda word: spoken(word, job.say))
+            except Exception as err:  # the mark on the word is an extra: never fail a read for it
+                log("no word times:", repr(err))
             if len(sentence) > 20:
                 self.sec_per_char = 0.8 * self.sec_per_char + 0.2 * (seconds / len(sentence))
             return audio
@@ -535,6 +677,22 @@ class Player:
         within = min(heard - base, self._dur(job, i))
         return i, before + max(0.0, within)
 
+    def _word_locked(self, i):
+        """[start, end] in sentence i of the word heard now, or None when not known."""
+        job = self.job
+        words = job.words.get(i) if job else None
+        if not words or self.state != "playing" or not self.run_offsets:
+            return None
+        base = next((off for off, idx in self.run_offsets if idx == i), None)
+        if base is None:
+            return None
+        within = (time.time() - self.run_started + WORD_LEAD) * job.speed - base
+        word = words[0]
+        for mark in words:
+            if mark[0] <= within:
+                word = mark
+        return [word[1], word[2]]
+
     def _dur(self, job, i):
         return job.durations.get(i, len(job.sentences[i]) * self.sec_per_char) + 0.12
 
@@ -631,6 +789,7 @@ class Player:
                 "sentence": i,
                 "sentences": len(job.sentences),
                 "text": job.sentences[i],
+                "word": self._word_locked(i),
                 "position": round(pos / job.speed, 2),  # wall-clock seconds, at the current speed
                 "total": round(total / job.speed, 2),
                 "speed": job.speed,

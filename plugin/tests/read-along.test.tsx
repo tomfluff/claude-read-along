@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { factoryDefaults, fitColumns, formatVoices, gradientAt, HIGHLIGHTS, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseHighlight, parseSayPairs, parseVoices, splitAfter, voiceLabel, voiceName, voiceRows, wrapRuns } from '../hooks/register'
+import { COLOURS, factoryDefaults, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -107,40 +107,103 @@ test('voice names are short, with the engine when long', async () => {
   expect(voiceName('Microsoft Hila Native')).toBe('Hila')
 })
 
-test('the highlight is reverse video unless a look or colours are given', async () => {
-  expect(parseHighlight('reverse')).toEqual({ inverse: true })
-  expect(parseHighlight('')).toEqual({ inverse: true })
-  expect(parseHighlight('yellow')).toEqual({ backgroundColor: 'yellow' })
-  expect(parseHighlight('#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
+/** The sentence's paint for a `highlight` and `highlightColor` setting, as the mod reads them. */
+const paintOf = (highlight: string, colour = 'accent') => {
+  const chosen = highlightOf(highlight, colour)
+  return sentencePaint(chosen.style, chosen.colour)
+}
+
+test('the style and the colour are set apart: a style keeps the colour, a colour keeps the style', async () => {
+  expect(paintOf('reverse')).toEqual({ inverse: true })
+  expect(paintOf('reverse', '#7d1010/#ffffff')).toEqual({ inverse: true }) // reverse takes no colour
+  expect(paintOf('none', 'marker')).toEqual({})
+  // One colour of one's own, under each style.
+  expect(paintOf('background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
+  expect(paintOf('underline', '#7d1010/#ffffff')).toEqual({ underline: true, color: '#7d1010' })
+  expect(paintOf('bold', '#7d1010/#ffffff')).toEqual({ weight: 'bold', color: '#7d1010' })
+  // The colours by name; theme colours follow the theme.
+  expect(paintOf('background', 'Accent')).toEqual({ backgroundColor: 'suggestion', color: 'inverseText' })
+  expect(paintOf('underline', 'accent')).toEqual({ underline: true, color: 'suggestion' })
+  expect(paintOf('bold', 'red')).toEqual({ weight: 'bold', color: 'error' })
+  expect(paintOf('underline', 'plain')).toEqual({ underline: true, color: 'text' }) // underlined, in the text's own colour
   // A hex background alone gets the text colour that reads on it.
-  expect(parseHighlight('#ffe066')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
-  expect(parseHighlight('#202040')).toEqual({ backgroundColor: '#202040', color: '#ffffff' })
-  // Looks by name; theme colours follow the theme.
-  expect(parseHighlight('Accent')).toEqual({ backgroundColor: 'suggestion', color: 'inverseText' })
-  expect(parseHighlight('underline')).toEqual({ underline: true, color: 'suggestion' })
-  expect(parseHighlight('sunset')).toEqual({ gradient: ['#ff5f6d', '#ffc371'], color: '#1a1a1a' })
-  // A gradient of one's own, and one that names a colour no hex can mix: its first colour.
-  expect(parseHighlight('#000000>#ffffff>#000000/#ff0000')).toEqual({ gradient: ['#000000', '#ffffff', '#000000'], color: '#ff0000' })
-  expect(parseHighlight('red>blue')).toEqual({ backgroundColor: 'red' })
-  for (const name of Object.keys(HIGHLIGHTS)) expect(Object.keys(parseHighlight(name)).length).toBeGreaterThan(0)
+  expect(paintOf('background', '#ffe066')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  expect(paintOf('background', '#202040')).toEqual({ backgroundColor: '#202040', color: '#ffffff' })
+  expect(paintOf('background', 'yellow')).toEqual({ backgroundColor: 'yellow' })
+  // Gradients: a background's, or the text's under the other styles; names no hex can mix leave the first.
+  expect(paintOf('background', 'sunset')).toEqual({ gradient: ['#ff5f6d', '#ffc371'], color: '#1a1a1a' })
+  expect(paintOf('background', '#000000>#ffffff>#000000/#ff0000')).toEqual({ gradient: ['#000000', '#ffffff', '#000000'], color: '#ff0000' })
+  expect(paintAt(paintOf('underline', '#000000>#ffffff'), 1)).toEqual({ underline: true, color: '#ffffff' })
+  expect(paintOf('background', 'red>blue')).toEqual({ backgroundColor: 'red' })
+  for (const style of STYLES) for (const name of Object.keys(COLOURS)) expect(parseColour(name).stops.length).toBeGreaterThan(0)
 })
 
-test('a highlight a person mistyped still draws, and a colour gets the text that reads best on it', async () => {
+test('a highlight from 0.9.2, which held the colour itself, is still a background in that colour', async () => {
+  expect(highlightOf('#7d1010/#ffffff', 'accent')).toEqual({ style: 'background', colour: '#7d1010/#ffffff' })
+  expect(paintOf('yellow')).toEqual({ backgroundColor: 'yellow' })
+  expect(paintOf('#f1fa8c/#282a36')).toEqual({ backgroundColor: '#f1fa8c', color: '#282a36' })
+  expect(paintOf('marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  expect(highlightOf('', 'marker')).toEqual({ style: 'reverse', colour: 'marker' })
+  expect(highlightOf(' Underline ', 'marker')).toEqual({ style: 'underline', colour: 'marker' })
+})
+
+test('a colour a person mistyped still draws, and a colour gets the text that reads best on it', async () => {
   for (const v of ['/', '/#ffffff', ' / ', '>', 'constructor', '__proto__']) {
-    const paint = parseHighlight(v)
-    expect(paint.backgroundColor === undefined || /\S/.test(paint.backgroundColor)).toBe(true)
-    expect(paint.gradient).toBeUndefined()
+    for (const style of STYLES) {
+      const paint = sentencePaint(style, v)
+      for (const colour of [paint.backgroundColor, paint.color]) expect(colour === undefined || /\S/.test(colour)).toBe(true)
+      expect(paint.gradient).toBeUndefined()
+    }
   }
-  expect(parseHighlight('/')).toEqual({ inverse: true })
-  expect(parseHighlight('constructor')).toEqual({ backgroundColor: 'constructor' }) // a colour's name as far as the mod knows
+  expect(paintOf('background', '/')).toEqual({ backgroundColor: 'suggestion', color: 'inverseText' }) // nothing to paint with: the accent
+  expect(paintOf('background', 'constructor')).toEqual({ backgroundColor: 'constructor' }) // a colour's name as far as the mod knows
   // Mid-tones: dark text reads better than white on each of these (WCAG contrast).
-  expect(parseHighlight('#ff5f6d').color).toBe('#1a1a1a')
-  expect(parseHighlight('#f97316').color).toBe('#1a1a1a')
-  expect(parseHighlight('#1d4ed8').color).toBe('#ffffff')
+  expect(paintOf('background', '#ff5f6d').color).toBe('#1a1a1a')
+  expect(paintOf('background', '#f97316').color).toBe('#1a1a1a')
+  expect(paintOf('background', '#1d4ed8').color).toBe('#ffffff')
   // A gradient whose ends want different text gets it per stop.
-  expect(parseHighlight('#1d4ed8>#ffe066').color).toBeUndefined()
-  expect(paintAt(parseHighlight('#1d4ed8>#ffe066'), 0).color).toBe('#ffffff')
-  expect(paintAt(parseHighlight('#1d4ed8>#ffe066'), 1).color).toBe('#1a1a1a')
+  expect(paintOf('background', '#1d4ed8>#ffe066').color).toBeUndefined()
+  expect(paintAt(paintOf('background', '#1d4ed8>#ffe066'), 0).color).toBe('#ffffff')
+  expect(paintAt(paintOf('background', '#1d4ed8>#ffe066'), 1).color).toBe('#1a1a1a')
+})
+
+test('the word being heard always shows inside its sentence', async () => {
+  for (const style of STYLES) expect(wordPaint('off', style, 'marker')).toBeUndefined()
+  // On top of the sentence's own paint.
+  expect(wordPaint('underline', 'background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff', underline: true })
+  expect(wordPaint('bold', 'reverse', 'accent')).toEqual({ inverse: true, weight: 'bold' })
+  expect(wordPaint('underline', 'none', 'accent')).toEqual({ underline: true })
+  // A block: the colours swapped where the sentence is on the colour, else the colour as a background.
+  expect(wordPaint('block', 'background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff', inverse: true })
+  expect(wordPaint('block', 'underline', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
+  expect(wordPaint('block', 'reverse', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  // A mark the sentence carries already would not show: a block instead.
+  expect(wordPaint('underline', 'underline', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  expect(wordPaint('bold', 'bold', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  // No mark is the sentence's own paint, whatever the style.
+  for (const style of STYLES) for (const mark of WORD_MARKS) if (mark !== 'off') expect(wordPaint(mark, style, 'accent')).not.toEqual(sentencePaint(style, 'accent'))
+})
+
+test('a word of the sentence heard is found in the markdown, markup and all', async () => {
+  const raw = 'Intro.\n\n- [x] The **read-along** plugin, at `v0.9.1`, reads → replies.'
+  const sentence = 'The read-along plugin, at v0.9.1, reads to replies.'
+  const where = findSentence(raw, sentence)
+  if (!where) throw new Error('the sentence was not found')
+  const word = (text: string) => {
+    const at = findWord(where, { start: sentence.indexOf(text), end: sentence.indexOf(text) + text.length })
+    return at && raw.slice(at.start, at.end)
+  }
+  expect(word('The')).toBe('The')
+  expect(word('read-along')).toBe('read-along') // a word between two spaces, whole
+  expect(word('plugin,')).toBe('plugin')
+  expect(word('v0.9.1,')).toBe('v0.9.1')
+  expect(word('to')).toBe('reads') // the service's word for the arrow: the mark stays on the word before
+  expect(word('replies.')).toBe('replies')
+  // The runs carry the word inside the sentence.
+  const at = findWord(where, { start: sentence.indexOf('plugin'), end: sentence.indexOf('plugin') + 7 })
+  const runs = inlineRuns(raw, raw.indexOf('The'), raw.length, where, at)
+  expect(runs.filter(r => r.isWord).map(r => r.text)).toEqual(['plugin'])
+  expect(runs.every(r => r.isRead)).toBe(true)
 })
 
 test('a gradient mixes between its nearest stops', async () => {
@@ -307,12 +370,12 @@ test('a line break inside the lines read stays one, without the next line\'s ind
 })
 
 /** A reply mounted while `sentence` of it is heard, under the test's options. */
-const mountReading = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], reply: string, sentence: string, id: string, columns = 80) => {
+const mountReading = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], reply: string, sentence: string, id: string, columns = 80, word?: [number, number]) => {
   const clock = mock.clock(on)
   mock.env(on, { USER: 'tester' })
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('http.fetch', async ($, e) => {
-    const status = e.url.endsWith('/status') ? { state: 'playing', key: messageKey('a', reply), label: 'reply', text: sentence, sentence: 0, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
+    const status = e.url.endsWith('/status') ? { state: 'playing', key: messageKey('a', reply), label: 'reply', text: sentence, word: word ?? null, sentence: 0, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
   })
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
@@ -343,7 +406,63 @@ test('a quote being read keeps its dim bar and italics', async ($, on) => {
   expect(drawn).toContain('"italic":true')
 })
 
-test('looks: a gradient runs along the sentence, a bar marks the line, the rest dims', { options: { highlight: 'sunset', highlightMark: 'bar', dimRest: true } }, async ($, on) => {
+test('looks: the word being heard is marked inside the sentence, in a line and in a table', { options: { highlight: 'background', highlightColor: '#7d1010/#ffffff', highlightWord: 'block' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'word', 80, [6, 10])
+  expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":["First "]')
+  expect(drawn).toContain('"weight":"bold","backgroundColor":"#7d1010","color":"#ffffff","inverse":true},"children":["item"]') // the word: the colours swapped, its bold kept
+  expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":[" here."]')
+})
+
+test('looks: in a table the word is marked in its own cell', { options: { highlight: 'underline', highlightColor: 'marker', highlightWord: 'bold' } }, async ($, on) => {
+  const drawn = await mountReading($, on, '| A | B |\n|---|---|\n| one fine | two |\n| three | four |', 'one fine, two.', 'wordcell', 80, [4, 9])
+  expect(drawn).toContain('"underline":true,"color":"#ffe066","weight":"bold"},"children":["fine"]')
+  expect(drawn).toContain('"underline":true,"color":"#ffe066"},"children":["one "]')
+  expect(drawn).toContain('"underline":true,"color":"#ffe066"},"children":["two"]')
+})
+
+test('looks: with the word unmarked, no word is kept, so no row redraws for one', async ($, on) => {
+  const words: unknown[] = []
+  on('state.set', { plugin: 'read-along', key: 'word' }, async ($, e, next) => {
+    words.push(e.value)
+    return next(e)
+  })
+  const drawn = await mountReading($, on, 'First item here. Second.', 'First item here.', 'noword', 80, [6, 10])
+  expect(drawn).toContain('"inverse":true},"children":["First item here."]')
+  expect(words).toEqual([])
+})
+
+test('looks: the word is asked for several times a second, only while it is marked, and written only when it changes', { options: { highlightWord: 'underline' } }, async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USER: 'tester' })
+  let asked = 0
+  let word: [number, number] = [0, 5]
+  const words: unknown[] = []
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    if (e.url.endsWith('/status')) asked += 1
+    const status = e.url.endsWith('/status') ? { state: 'playing', key: 'a:1', label: 'reply', text: 'First item here.', word, sentence: 0, sentences: 1, queue: 0 } : { state: 'idle', queue: 0 }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
+  })
+  on('state.set', { plugin: 'read-along', key: 'word' }, async ($, e, next) => {
+    words.push(e.value)
+    return next(e)
+  })
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3300) // the slow clock finds the read
+  const before = asked
+  await clock.advance(1400)
+  expect(asked - before).toBeGreaterThan(8) // every 140 ms, where the slow clock alone asks every 400
+  expect(words).toEqual([{ key: 'a:1', text: 'First item here.', start: 0, end: 5 }]) // the same word: one write
+  word = [6, 10]
+  await clock.advance(200)
+  expect(words.at(-1)).toEqual({ key: 'a:1', text: 'First item here.', start: 6, end: 10 })
+  expect(words.length).toBe(2)
+})
+
+test('looks: a gradient runs along the sentence, a bar marks the line, the rest dims', { options: { highlight: 'background', highlightColor: 'sunset', highlightMark: 'bar', dimRest: true } }, async ($, on) => {
   const drawn = await mountReading($, on, 'Intro line.\n\n- First item. Second sentence.\n- Third item.', 'First item.', 'look')
   expect(drawn).toContain('"backgroundColor":"#ff5f6d"') // its first character
   expect(drawn).toContain('"backgroundColor":"#ffc371"') // its last
@@ -366,6 +485,12 @@ test("looks: with the rest dimmed, a table elsewhere in the message is drawn dim
   const drawn = await mountReading($, on, 'First. Second.\n\n| A | B |\n|---|---|\n| one | two |', 'First.', 'dimtable')
   expect(drawn).toContain('"dimColor":true},"children":["┌')
   expect(drawn).not.toContain('| one | two |')
+})
+
+test('looks: the bar and the box take the colour under every style', { options: { highlight: 'reverse', highlightColor: 'marker', highlightMark: 'bar' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'bar1')
+  expect(drawn).toContain('{"color":"#ffe066"},"children":["▌')
+  expect(drawn).toContain('"inverse":true},"children":["One."]')
 })
 
 test('looks: a box frames the line being read', { options: { highlight: 'marker', highlightMark: 'box' } }, async ($, on) => {
@@ -517,7 +642,7 @@ test('by default the settings show the main voice alone, the other languages a c
   expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('band+message'))
 })
 
-test('the settings show the highlight looks, saved at once, over a sample', async ($, on) => {
+test('the settings show the styles, colours and marks, each saved at once, over a sample', async ($, on) => {
   const sets: { key: string; value: unknown }[] = []
   on('config.set', async ($, e) => {
     sets.push({ key: e.key, value: e.value })
@@ -525,15 +650,68 @@ test('the settings show the highlight looks, saved at once, over a sample', asyn
   })
   const ui = await paneMount($, on)
   const drawn = JSON.stringify(await ui.drawn())
-  for (const name of Object.keys(HIGHLIGHTS)) expect(drawn).toContain(`"label":"${name}"`)
-  expect(drawn).toContain('The sentence being read, with ')
-  await ui.press({ key: 'hl-aurora' })
+  for (const name of STYLES) expect(drawn).toContain(`"key":"style-${name}"`)
+  for (const name of Object.keys(COLOURS)) expect(drawn).toContain(`"key":"colour-${name}"`)
+  for (const name of WORD_MARKS) expect(drawn).toContain(`"key":"word-${name}"`)
+  expect(drawn).toContain('The sentence ')
+  await ui.press({ key: 'style-underline' })
+  await ui.press({ key: 'colour-aurora' })
+  await ui.press({ key: 'word-block' })
   await ui.press({ key: 'mark-bar' })
   await ui.press({ key: 'dim-on' })
   expect(sets).toEqual([
-    { key: 'read-along.highlight', value: 'aurora' },
+    { key: 'read-along.highlight', value: 'underline' },
+    { key: 'read-along.highlightColor', value: 'aurora' },
+    { key: 'read-along.highlightWord', value: 'block' },
     { key: 'read-along.highlightMark', value: 'bar' },
     { key: 'read-along.dimRest', value: true },
+  ])
+})
+
+test("a colour of one's own is typed in the settings, and stays on offer after another is chosen", { options: { highlight: 'underline', highlightColor: '#7d1010/#ffffff' } }, async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  const kept: unknown[] = []
+  on('config.set', async ($, e) => {
+    sets.push({ key: e.key, value: e.value })
+    return { value: e.value }
+  })
+  on('store.set', async ($, e, next) => {
+    if (e.key === 'ownColour') kept.push(e.value)
+    return next(e)
+  })
+  const ui = await paneMount($, on)
+  expect(JSON.stringify(await ui.drawn())).toContain('"label":"yours: #7d1010/#ffffff","variant":"primary"')
+  await ui.press({ key: 'colour-marker' })
+  expect(sets).toEqual([{ key: 'read-along.highlightColor', value: 'marker' }])
+  expect(kept).toEqual(['#7d1010/#ffffff']) // kept across sessions, to offer again
+  await ui.input({ key: 'colour-new', text: ' #224466 ', kind: 'submit' })
+  expect(sets.at(-1)).toEqual({ key: 'read-along.highlightColor', value: '#224466' })
+  expect(kept.at(-1)).toBe('#224466')
+  expect(JSON.stringify(await ui.drawn())).toContain('"label":"yours: #7d1010/#ffffff"') // this drawing's options are the test's own, unchanged
+  await ui.input({ key: 'colour-new', text: '   ', kind: 'submit' }) // nothing typed: nothing set
+  expect(sets.length).toBe(2)
+})
+
+test('a style chosen over a colour that 0.9.2 kept in the highlight setting keeps that colour', { options: { highlight: '#7d1010/#ffffff' } }, async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  on('config.set', async ($, e) => {
+    sets.push({ key: e.key, value: e.value })
+    return { value: e.value }
+  })
+  const ui = await paneMount($, on)
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"key":"style-background","label":"background","variant":"primary"')
+  expect(drawn).toContain('"label":"yours: #7d1010/#ffffff","variant":"primary"')
+  await ui.press({ key: 'style-underline' })
+  expect(sets).toEqual([
+    { key: 'read-along.highlightColor', value: '#7d1010/#ffffff' },
+    { key: 'read-along.highlight', value: 'underline' },
+  ])
+  sets.length = 0
+  await ui.press({ key: 'colour-marker' }) // the colour moves out of `highlight`, which would win over it
+  expect(sets).toEqual([
+    { key: 'read-along.highlightColor', value: 'marker' },
+    { key: 'read-along.highlight', value: 'background' },
   ])
 })
 

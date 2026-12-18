@@ -233,6 +233,85 @@ class FakeEngines:
         return b"".join(self.stream(voice, text))
 
 
+def tone(seconds):
+    return b"\0\x20" * int(engines.RATE * seconds)
+
+
+def hush(seconds):
+    return b"\0\0" * int(engines.RATE * seconds)
+
+
+class Words(unittest.TestCase):
+    """When each word is said, for the mark on the word being heard."""
+
+    def test_a_swapped_form_maps_back_to_the_written_one(self):
+        text, written = speakd.spoken_map("It is v0.9.1 now.", [("v0.9.1", "version zero point nine point one")])
+        self.assertEqual(text, "It is version zero point nine point one now.")
+        self.assertEqual(written(0), (0, 1))
+        self.assertEqual(written(text.index("zero")), (6, 12))  # anywhere in the spoken form: the written form, whole
+        self.assertEqual(written(text.index("now")), (13, 14))
+        self.assertEqual(speakd.spoken_map("Plain.", [])[1](3), (3, 4))
+
+    def test_the_windows_workers_marks_are_read_and_a_broken_one_skipped(self):
+        self.assertEqual(engines.win_marks("0.263:0:6,0.575:7:4,oops,1.5:x:2"), [(0.263, 0, 6), (0.575, 7, 11)])
+        self.assertEqual(engines.win_marks(""), [])
+
+    def test_marks_widen_to_whole_words_one_mark_a_word(self):
+        sentence = "Kokoro needs 300 MB, and"
+        marks = [(0.2, 0, 6), (0.6, 7, 12), (1.0, 13, 19), (1.1, 13, 19), (1.9, 21, 24)]  # "300 MB" as one, said twice over
+        self.assertEqual(speakd.whole_words(sentence, marks), [(0.2, 0, 6), (0.6, 7, 12), (1.0, 13, 20), (1.9, 21, 24)])
+        self.assertEqual(speakd.whole_words(sentence, [(0.5, 90, 95)]), [])  # a place outside the sentence
+
+    def test_the_engines_own_marks_are_used_and_a_guess_where_there_are_none(self):
+        p = speakd.Player()
+        p.engines = FakeEngines()
+        p.engines.stream = lambda voice, text: iter([tone(1.0), [(0.1, 0, 3), (0.5, 4, 7)]])
+        job = speakd.Job({"text": "One two."})
+        self.assertEqual(len(p.synth(job, 0)), len(tone(1.0)))  # the marks are no part of the speech
+        self.assertEqual(job.words[0], [(0.1, 0, 3), (0.5, 4, 8)])
+        # Marks that run past the speech (an old Windows voice's) are not believed.
+        p.engines.stream = lambda voice, text: iter([tone(1.0), [(0.1, 0, 3), (5.0, 4, 7)]])
+        job = speakd.Job({"text": "One two."})
+        p.synth(job, 0)
+        self.assertEqual([(start, end) for _, start, end in job.words[0]], [(0, 3), (4, 8)])
+        self.assertLess(job.words[0][1][0], 1.0)
+
+    def test_a_guess_starts_after_the_opening_silence_and_shares_the_speech_by_length(self):
+        words = speakd.guess_words("A considerable word", hush(0.5) + tone(2.0) + hush(0.5))
+        self.assertEqual([(start, end) for _, start, end in words], [(0, 1), (2, 14), (15, 19)])
+        self.assertAlmostEqual(words[0][0], 0.5, places=2)
+        self.assertLess(words[1][0], 0.7)  # the short word is soon over
+        self.assertGreater(words[2][0], 1.9)  # and the long one takes most of the speech
+        self.assertEqual(speakd.guess_words("", tone(1.0)), [])
+        self.assertEqual([round(t, 2) for t, _, _ in speakd.guess_words("One two", hush(1.0))], [0.0, 0.5])  # silence all through
+
+    def test_pauses_heard_that_match_the_punctuation_anchor_the_words_around_them(self):
+        audio = tone(1.0) + hush(0.4) + tone(1.0)
+        words = speakd.guess_words("First part, second part.", audio)
+        self.assertAlmostEqual(words[2][0], 1.4, places=2)  # "second" starts where the pause ends
+        self.assertLess(words[1][0], 1.0)
+        # Pauses that don't match the text's (none written here) are not used.
+        loose = speakd.guess_words("First part second part", audio)
+        self.assertNotAlmostEqual(loose[2][0], 1.4, places=1)
+
+    def test_the_status_names_the_word_heard_now(self):
+        p = speakd.Player()
+        p.engines = FakeEngines()
+        job = speakd.Job({"text": "One two three."})
+        job.words[0] = [(0.0, 0, 3), (0.5, 4, 7), (1.0, 8, 14)]
+        p.job, p.state = job, "playing"
+        p.run_offsets = [(0.0, 0)]
+        p.run_started = time.time() - 0.6
+        self.assertEqual(p.status()["word"], [4, 7])
+        job.speed = 2.0  # the same wall-clock time is twice as far into the speech
+        self.assertEqual(p.status()["word"], [8, 14])
+        p.state = "paused"
+        self.assertIsNone(p.status()["word"])
+        del job.words[0]
+        p.state = "playing"
+        self.assertIsNone(p.status()["word"])  # not made yet: no word, and no error
+
+
 class Making(unittest.TestCase):
     def player(self):
         p = speakd.Player()

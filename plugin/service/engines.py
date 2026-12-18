@@ -221,7 +221,10 @@ class Engine:
         raise NotImplementedError
 
     def stream(self, text: str, voice: str):
-        """The speech in pieces as they are made; engines that can't stream give it whole."""
+        """The speech in pieces as they are made; engines that can't stream
+        give it whole. An engine that knows when each word is said yields,
+        last, a list of marks: (seconds into the speech, start, end), the
+        word being `text[start:end]`."""
         yield self.synth(text, voice)
 
     def warm(self, voice: str):
@@ -384,26 +387,50 @@ class Kokoro(Engine):
         return self.g2p[lang]
 
     def synth(self, text, voice):
+        return self._make(text, voice)[0]
+
+    def stream(self, text, voice):
+        audio, marks = self._make(text, voice)
+        yield audio
+        if marks:
+            yield marks
+
+    def _make(self, text, voice):
+        """(speech, marks or None): the PyTorch pipeline says when each of its
+        tokens is spoken (for English); the ONNX model does not."""
         lang = self._letter(voice)
         with self.lock:
             if self.backend() == "torch":
                 pipe = self._pipe(lang)
-                chunks = [r.audio.numpy() for r in pipe(text, voice=voice, speed=1.0) if r.audio is not None]
+                chunks, marks, at, before = [], [], 0, 0.0
+                for r in pipe(text, voice=voice, speed=1.0):
+                    if r.audio is None:
+                        continue
+                    for token in getattr(r, "tokens", None) or []:
+                        word, start = getattr(token, "text", ""), getattr(token, "start_ts", None)
+                        found = text.find(word, at) if word else -1
+                        if found < 0:
+                            continue
+                        at = found + len(word)
+                        if start is not None and any(c.isalnum() for c in word):
+                            marks.append((before + float(start), found, at))
+                    chunks.append(r.audio.numpy())
+                    before += len(chunks[-1]) / 24000  # Kokoro's own rate
                 if not chunks:
-                    return b""
+                    return b"", None
                 import numpy as np
 
-                return float_to_pcm(np.concatenate(chunks))
+                return float_to_pcm(np.concatenate(chunks)), marks or None
             model = self._onnx()
             g2p = self._g2p(lang)
             if g2p is not None:
                 phonemes = g2p(text)[0]
                 if not phonemes.strip():
-                    return b""
+                    return b"", None
                 samples, rate = model.create(phonemes, voice=voice, speed=1.0, is_phonemes=True)
             else:
                 samples, rate = model.create(text, voice=voice, speed=1.0, lang=ESPEAK_CODES.get(lang, "en-us"))
-        return resample(float_to_pcm(samples), rate)
+        return resample(float_to_pcm(samples), rate), None
 
 
 # -- Windows (from WSL)
@@ -414,6 +441,25 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+# When each word starts, from the synthesizer's own progress events. They
+# arrive on another thread, where a script block can't run, so a small
+# compiled class collects them; without it (no compiler) there are no marks.
+$marks = $null
+try {
+  Add-Type -ReferencedAssemblies System.Speech -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Globalization; using System.Speech.Synthesis;
+public class ReadAlongMarks {
+  public List<string> Items = new List<string>();
+  public void On(object sender, SpeakProgressEventArgs e) {
+    lock (Items) { Items.Add(e.AudioPosition.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture) + ":" + e.CharacterPosition + ":" + e.CharacterCount); }
+  }
+  public void Hook(SpeechSynthesizer s) { s.SpeakProgress += On; }
+  public string Take() { lock (Items) { string all = String.Join(",", Items); Items.Clear(); return all; } }
+}
+"@
+  $marks = New-Object ReadAlongMarks
+  $marks.Hook($s)
+} catch { $marks = $null }
 $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
 $tmp = [IO.Path]::GetTempPath()
 [Console]::Out.WriteLine('READY ' + $tmp); [Console]::Out.Flush()
@@ -427,12 +473,15 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     if ($req.voice) { $s.SelectVoice($req.voice) }
     $out = Join-Path $tmp $req.file
     $fs = [IO.File]::Create($out)
+    if ($marks) { [void]$marks.Take() }
     try {
       $s.SetOutputToAudioStream($fs, $fmt)
       $s.Speak([string]$req.text)
       $s.SetOutputToNull()
     } finally { $fs.Close() }
-    [Console]::Out.WriteLine('OK ' + $out)
+    $said = ''
+    if ($marks) { $said = $marks.Take() }
+    [Console]::Out.WriteLine('OK ' + $out + '|' + $said)
   } catch {
     [Console]::Out.WriteLine('ERR ' + ($_.Exception.Message -replace '\s+', ' '))
   }
@@ -516,24 +565,50 @@ class Windows(Engine):
         return None
 
     def synth(self, text, voice):
+        return self._make(text, voice)[0]
+
+    def stream(self, text, voice):
+        audio, marks = self._make(text, voice)
+        yield audio
+        if marks:
+            yield marks
+
+    def _make(self, text, voice):
+        """(speech, marks): the marks from the synthesizer's progress events."""
         with self.lock:
             self.n += 1
             name = f"read-along-{os.getpid()}-{self.n % 8}.pcm"
             line = self._ask({"text": text, "voice": voice or "", "file": name})
         if not line.startswith("OK "):
             raise RuntimeError(line[4:] or "Windows speech failed")
-        path = subprocess.run(["wslpath", "-u", line[3:]], capture_output=True, text=True).stdout.strip()
+        where, _, said = line[3:].partition("|")
+        marks = win_marks(said)
+        path = subprocess.run(["wslpath", "-u", where], capture_output=True, text=True).stdout.strip()
         with open(path, "rb") as f:
             data = f.read()
         try:
             os.unlink(path)
         except OSError:
             pass
-        return data
+        return data, marks
 
     def close(self):
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
+
+
+def win_marks(said: str) -> list[tuple[float, int, int]]:
+    """The worker's `seconds:position:count` list as marks. PowerShell counts
+    in UTF-16 units, as Python does not beyond the basic plane; a sentence
+    with such characters is rare and its marks are then a little off."""
+    marks = []
+    for item in said.split(","):
+        try:
+            seconds, start, count = item.split(":")
+            marks.append((float(seconds), int(start), int(start) + int(count)))
+        except ValueError:
+            continue
+    return marks
 
 
 def win_short(name: str) -> str:

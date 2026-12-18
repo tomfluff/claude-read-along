@@ -8,6 +8,8 @@ export type ReadAlongStatus = {
   sentences?: number
   /** The sentence being heard now. */
   text?: string
+  /** Where in `text` the word being heard starts and ends, when the service knows. */
+  word?: [number, number] | null
   /** Seconds heard and estimated total, both at the current speed. */
   position?: number
   total?: number
@@ -44,6 +46,9 @@ export type ReadAlongSettings = {
 /** Which message is being read, and the sentence heard now. */
 export type ReadAlongCursor = { key: string; text: string }
 
+/** The word heard now: where it starts and ends in the cursor's sentence. */
+export type ReadAlongWord = { key: string; text: string; start: number; end: number }
+
 /** What this machine offers, from the speech service. */
 export type ReadAlongInfo = {
   platform: 'wsl' | 'linux' | 'macos' | 'windows'
@@ -70,6 +75,10 @@ declare module 'claude-code' {
       /** This session's choices, only those changed from the defaults. */
       prefs: Partial<ReadAlongSettings> | null
       cursor: ReadAlongCursor | null
+      /** Set only while the look marks the word being heard. */
+      word: ReadAlongWord | null
+      /** The last highlight colour of the person's own, so the settings can offer it again. */
+      ownColour: string | null
       info: ReadAlongInfo | null
       /** The voice group whose full list the settings pane shows. */
       browsing: string | null

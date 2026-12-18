@@ -88,9 +88,27 @@
     },
     "highlight": {
       "type": "string",
-      "title": "Highlight",
-      "description": "How the sentence being read is painted. A look by name: reverse (swaps the text and background colours, reads on any theme), accent or soft (theme colours, follow a light or dark theme), marker, sunset, ocean or aurora (the last three gradients), underline or bold. Or a background colour with an optional text colour after a slash (yellow, #f1fa8c/#282a36), or hex colours joined by > for a gradient of your own (#ff5f6d>#ffc371).",
+      "title": "Highlight style",
+      "description": "How the sentence being read is marked: background (on the highlight colour), underline or bold (with the text in that colour), reverse (swaps the text and background colours, which reads on any theme and takes no colour), or none. A colour here, as in 0.9.2 (yellow, #f1fa8c/#282a36), still means a background in that colour.",
       "default": "reverse"
+    },
+    "highlightColor": {
+      "type": "string",
+      "title": "Highlight colour",
+      "description": "The colour the style uses. By name: accent, soft, orange, green, red or plain (theme colours, which follow a light or dark theme), marker (yellow), or sunset, ocean or aurora (gradients, smooth where the terminal draws true colour). Or a colour of your own: #7d1010, or #7d1010/#ffffff to set the text's colour on it too; hex colours joined by > make a gradient (#ff5f6d>#ffc371).",
+      "default": "accent"
+    },
+    "highlightWord": {
+      "type": "string",
+      "title": "Mark the word being heard",
+      "description": "Besides the sentence: off; underline or bold, on top of the sentence's own look; or block, the word on a block of colour. A mark the sentence has already (underline in an underlined sentence) becomes a block. The Windows voices and Kokoro on PyTorch say when each word starts; for other voices the service works it out from the sound, usually to within a word.",
+      "default": "off",
+      "options": [
+        "off",
+        "underline",
+        "bold",
+        "block"
+      ]
     },
     "highlightMark": {
       "type": "string",

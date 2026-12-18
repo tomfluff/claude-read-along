@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register, RenderElement, RenderInput, RenderSurface } from 'claude-code'
 
-import type { ReadAlongCursor, ReadAlongInfo, ReadAlongSettings, ReadAlongStatus, ReadAlongVoice } from '../types'
+import type { ReadAlongCursor, ReadAlongInfo, ReadAlongSettings, ReadAlongStatus, ReadAlongVoice, ReadAlongWord } from '../types'
 
 // Read-along: buttons on every message, a player while reading, auto-read,
 // and the sentence being read highlighted in its message.
@@ -18,6 +18,8 @@ const browsing = atom({ plugin: 'read-along', key: 'browsing' } as const, null)
 const installed = atom({ plugin: 'read-along', key: 'voices' } as const, null)
 const bandCheck = atom({ plugin: 'read-along', key: 'bandCheck' } as const, 0)
 const confirmReset = atom({ plugin: 'read-along', key: 'confirmReset' } as const, false)
+const heardWord = atom({ plugin: 'read-along', key: 'word' } as const, null)
+const ownColour = atom({ plugin: 'read-along', key: 'ownColour' } as const, null)
 
 const PANE = 'read-along'
 const SPEED_STEP = 0.25
@@ -313,15 +315,29 @@ async function loadVoices($: $) {
  * unchanged write (the idle check every 3 s) redrew the whole transcript and
  * made it jitter when it met a message being sent.
  */
-async function show($: $, status: ReadAlongStatus) {
+async function show($: $, { word, ...status }: ReadAlongStatus) {
   const isIdle = status.state === 'idle' && !status.queue
   const nextNow = isIdle ? null : status
   if (JSON.stringify(await read($, now)) !== JSON.stringify(nextNow)) await update($, now, () => nextNow)
   const nextCursor: ReadAlongCursor | null = isIdle || !status.key ? null : { key: status.key, text: status.text ?? '' }
   const at = await read($, cursor)
   if (at?.key !== nextCursor?.key || at?.text !== nextCursor?.text) await update($, cursor, () => nextCursor)
+  await showWord($, nextCursor, word)
   if (status.error && status.error !== lastError) $.ui.toast(`Read-along: ${status.error}`)
   lastError = status.error
+}
+
+/**
+ * Writes the word being heard, where the look marks it: kept apart from the
+ * cursor, which every message row reads, so a new word redraws only the row
+ * being read. The service counts the word's place in code points; here it
+ * is in UTF-16 units, as the sentence's place in the message is.
+ */
+async function showWord($: $, at: ReadAlongCursor | null, word: ReadAlongStatus['word']) {
+  const units = (n: number) => [...(at?.text ?? '')].slice(0, n).join('').length
+  const next: ReadAlongWord | null = at && word && wordMark() !== 'off' ? { key: at.key, text: at.text, start: units(word[0]), end: units(word[1]) } : null
+  const shown = await read($, heardWord)
+  if (shown?.key !== next?.key || shown?.text !== next?.text || shown?.start !== next?.start || shown?.end !== next?.end) await update($, heardWord, () => next)
 }
 
 /**
@@ -353,12 +369,42 @@ async function tick($: $) {
     const status = JSON.parse(res.text) as ReadAlongStatus
     await show($, status)
     isActive = !(status.state === 'idle' && !status.queue)
+    isPlaying = status.state === 'playing'
   } catch {
     isActive = false
+    isPlaying = false
     if ((await read($, now)) !== null) await update($, now, () => null)
     if ((await read($, cursor)) !== null) await update($, cursor, () => null)
+    if ((await read($, heardWord)) !== null) await update($, heardWord, () => null)
   } finally {
     isTicking = false
+  }
+}
+
+/**
+ * A faster clock for the word being heard, which changes several times a
+ * second: it asks only while a read plays and the look marks the word, and
+ * writes the word alone, so the player and the other rows are left as they
+ * are. A new sentence is the slower clock's to show, the rest of it too.
+ */
+const WORD_EVERY = 140
+let isPlaying = false
+let isAskingWord = false
+let wordTicker: { cancel: () => void } | undefined
+async function wordTick($: $) {
+  if (!isPlaying || isAskingWord || isTicking || wordMark() === 'off') return
+  isAskingWord = true
+  try {
+    const res = await $.http.fetch('http://speakd/status', { socketPath: await sock($), timeoutMs: 1000 })
+    const status = JSON.parse(res.text) as ReadAlongStatus
+    const at = await read($, cursor)
+    if (status.state !== 'playing' || !at || status.key !== at.key || status.text !== at.text) await show($, status)
+    else await showWord($, at, status.word)
+    isPlaying = status.state === 'playing'
+  } catch {
+    isPlaying = false
+  } finally {
+    isAskingWord = false
   }
 }
 
@@ -688,19 +734,50 @@ const words = (text: string, skip: [number, number][] = []) =>
     .map(m => ({ word: m[0].toLowerCase(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }))
     .filter(w => !SPOKEN_ONLY.has(w.word) && !skip.some(([a, b]) => w.start >= a && w.start < b))
 
-/** Where the sentence being heard sits in the message's markdown, if it can be found. */
-const findSentence = (raw: string, sentence: string) => {
+/**
+ * Where a sentence sits in a message's markdown, and each of its words: `from`
+ * and `to` in the sentence as heard, `start` and `end` in the markdown.
+ */
+export type Located = { start: number; end: number; words: { from: number; to: number; start: number; end: number }[] }
+
+const locate = (raw: string, sentence: string): Located | undefined => {
   // Link targets, web addresses and a task's checkbox are never heard.
   const skip = [...raw.matchAll(/\]\([^)]*\)|https?:\/\/\S+|^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\]/gm)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number])
   const rawWords = words(raw, skip)
-  const target = words(sentence).map(w => w.word)
+  const heard = words(sentence)
+  const target = heard.map(w => w.word)
   if (target.join('').length < 2) return undefined
   const first = rawWords.findIndex((_, i) => target.every((w, k) => rawWords[i + k]?.word === w))
   if (first < 0) return undefined
   const start = rawWords[first]?.start ?? 0
   let end = rawWords[first + target.length - 1]?.end ?? start
   while (end < raw.length && /[.!?。！？]/.test(raw[end] ?? '')) end++
-  return { start, end }
+  return { start, end, words: heard.map((w, k) => ({ from: w.start, to: w.end, start: rawWords[first + k]?.start ?? start, end: rawWords[first + k]?.end ?? start })) }
+}
+
+/**
+ * Where the sentence being heard sits in the message's markdown, if it can be
+ * found. The last answer is kept: a row redraws for every word heard, and
+ * the sentence is the same for all of them.
+ */
+let located: { raw: string; sentence: string; at: Located | undefined } | undefined
+export const findSentence = (raw: string, sentence: string): Located | undefined => {
+  if (located?.raw !== raw || located.sentence !== sentence) located = { raw, sentence, at: locate(raw, sentence) }
+  return located.at
+}
+
+/**
+ * Where a word of the sentence sits in the markdown: `word` is its place in
+ * the sentence as heard (what stands between two spaces, so `read-along,`
+ * whole). A word the markdown doesn't carry (the service's "to" for an
+ * arrow) leaves the mark on the word before it.
+ */
+export const findWord = (at: Located, word: { start: number; end: number }) => {
+  const inside = at.words.filter(w => w.from < word.end && w.to > word.start)
+  const found = inside.length ? inside : at.words.filter(w => w.from < word.start).slice(-1)
+  const first = found[0]
+  const last = found[found.length - 1]
+  return first && last ? { start: first.start, end: last.end } : undefined
 }
 
 /**
@@ -746,9 +823,10 @@ const styleProps = ({ bold, code, link, ...rest }: InlineStyle) => ({
   ...(code ? { color: 'permission' } : link ? { color: 'blueBright' } : {}),
 })
 /** `href`: a bare web address, drawn as an explicit link (see drawRead). */
-export type InlineRun = { text: string; style: InlineStyle; isRead: boolean; href?: string }
+/** `isWord`: the word being heard, inside the sentence read. */
+export type InlineRun = { text: string; style: InlineStyle; isRead: boolean; isWord?: true; href?: string }
 
-export function inlineRuns(raw: string, from: number, to: number, read: { start: number; end: number }): InlineRun[] {
+export function inlineRuns(raw: string, from: number, to: number, read: { start: number; end: number }, word?: { start: number; end: number }): InlineRun[] {
   const cells: { ch: string; at: number; style: InlineStyle; href?: string }[] = []
   const put = (text: string, at: number, style: InlineStyle, href?: string) => {
     let k = 0
@@ -805,17 +883,18 @@ export function inlineRuns(raw: string, from: number, to: number, read: { start:
   const runs: InlineRun[] = []
   for (const { ch, at, style, href } of cells) {
     const isRead = at >= read.start && at < read.end
+    const isWord = isRead && !!word && at >= word.start && at < word.end
     const last = runs[runs.length - 1]
-    if (last && last.isRead === isRead && last.href === href && JSON.stringify(last.style) === JSON.stringify(style)) last.text += ch
-    else runs.push({ text: ch, style, isRead, ...(href ? { href } : {}) })
+    if (last && last.isRead === isRead && !!last.isWord === isWord && last.href === href && JSON.stringify(last.style) === JSON.stringify(style)) last.text += ch
+    else runs.push({ text: ch, style, isRead, ...(isWord ? { isWord: true as const } : {}), ...(href ? { href } : {}) })
   }
   return runs
 }
 
 /**
- * How the sentence heard is painted: the `highlight` setting, read by
- * `parseHighlight`. A `gradient` is the background colours it runs through
- * from its first character to its last.
+ * How a stretch of text is painted: Text props, or with `gradient` the
+ * colours it runs through from its first character to its last, as its
+ * background or (`isTextGradient`) as its text.
  */
 export type Paint = {
   inverse?: true
@@ -824,26 +903,44 @@ export type Paint = {
   underline?: true
   weight?: 'bold'
   gradient?: string[]
-  /** A gradient whose ends want different text: each character takes the one that reads on its own colour. */
+  isTextGradient?: true
+  /** A background gradient whose ends want different text: each character takes the one that reads on its own colour. */
   hasTextPerColour?: true
 }
 
 /**
- * The highlight's named looks, the settings pane's buttons. `accent` and
- * `soft` are theme colours, so they follow a light or dark theme; the others
- * set both colours, which reads on either.
+ * The ways the sentence heard is marked (the `highlight` setting):
+ * `background`, on the colour; `underline` and `bold`, with the text in the
+ * colour; `reverse`, the text and background colours swapped, which reads on
+ * any theme and takes no colour; `none`, for those who want the word's mark
+ * or the line's alone.
  */
-export const HIGHLIGHTS: Record<string, string> = {
-  reverse: 'reverse',
+export const STYLES = ['background', 'underline', 'bold', 'reverse', 'none'] as const
+export type HighlightStyle = (typeof STYLES)[number]
+
+/**
+ * The colours by name (the `highlightColor` setting), each `colour/text`: the
+ * colour itself, and the text that reads on it where it is a background. All
+ * but `marker` are theme colours, so they follow a light or dark theme;
+ * `plain` is the text's own colour. The last three are gradients, which need
+ * a terminal drawing true colour to run smoothly.
+ */
+export const COLOURS: Record<string, string> = {
   accent: 'suggestion/inverseText',
   soft: 'subtle/text',
   marker: '#ffe066/#1a1a1a',
-  sunset: '#ff5f6d>#ffc371/#1a1a1a',
-  ocean: '#1d4ed8>#0f766e/#ffffff',
-  aurora: '#7c3aed>#2563eb>#047857/#ffffff',
-  underline: 'underline',
-  bold: 'bold',
+  orange: 'claude/inverseText',
+  green: 'success/inverseText',
+  red: 'error/inverseText',
+  plain: 'text/inverseText',
+  sunset: '#ff5f6d>#ffc371',
+  ocean: '#1d4ed8>#0f766e',
+  aurora: '#7c3aed>#2563eb>#047857',
 }
+
+/** The marks on the word being heard (the `highlightWord` setting). */
+export const WORD_MARKS = ['off', 'underline', 'bold', 'block'] as const
+export type WordMark = (typeof WORD_MARKS)[number]
 
 const rgbOf = (color: string): [number, number, number] | undefined => {
   const m = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
@@ -871,37 +968,74 @@ const textFor = (rgb: number[]) => {
 }
 
 /**
- * The `highlight` setting as a Paint. A name from HIGHLIGHTS; `reverse`, which
- * swaps the text and background colours and reads on any theme; `underline`
- * or `bold`, which leave the background alone; or a background colour, a
- * theme colour's name or a raw one, optionally with a text colour after a
- * slash (`#7d1010/#ffffff`). Hex colours joined by `>` make a gradient
- * (`#ff5f6d>#ffc371`). A hex background without a text colour gets dark or
- * light text, whichever reads better on it; a value with no colour in it is
- * the default look.
+ * A colour setting read: a name from COLOURS, or a colour of one's own, a
+ * theme colour's name or a raw one (`#7d1010`, `yellow`), optionally with the
+ * text colour for it after a slash (`#7d1010/#ffffff`). Hex colours joined by
+ * `>` are a gradient (`#ff5f6d>#ffc371`); stops that can't be mixed (a
+ * colour's name among them) leave the first alone. Nothing to paint with
+ * (`/`, `>`) is the accent, since a drawing with an empty colour is refused
+ * whole.
  */
-export function parseHighlight(value: string): Paint {
-  const v = value.trim()
-  const key = v.toLowerCase()
-  const spec = hasOwn(HIGHLIGHTS, key) ? (HIGHLIGHTS[key] ?? v) : v
-  if (!spec || spec === 'reverse') return { inverse: true }
-  if (spec === 'underline') return { underline: true, color: 'suggestion' }
-  if (spec === 'bold') return { weight: 'bold', color: 'claude' }
-  const [bg = '', fg = ''] = spec.split('/').map(s => s.trim())
-  const stops = bg.split('>').map(s => s.trim()).filter(Boolean)
-  // Nothing to paint with (`/`, `>`, `/#fff`): the default look, since a
-  // drawing with an empty colour is refused whole.
-  const first = stops[0]
-  if (!first) return { inverse: true }
-  const rgbs = stops.map(rgbOf)
-  if (stops.length > 1 && rgbs.every(Boolean)) {
-    if (fg) return { gradient: stops, color: fg }
-    const texts = [...new Set((rgbs as number[][]).map(textFor))]
+export function parseColour(value: string): { stops: string[]; text?: string } {
+  const key = value.trim().toLowerCase()
+  const spec = hasOwn(COLOURS, key) ? (COLOURS[key] ?? '') : value.trim()
+  const [colour = '', text = ''] = spec.split('/').map(part => part.trim())
+  const stops = colour.split('>').map(stop => stop.trim()).filter(Boolean)
+  if (!stops.length) return { stops: ['suggestion'], text: 'inverseText' }
+  return { stops: stops.length > 1 && stops.every(rgbOf) ? stops : stops.slice(0, 1), ...(text ? { text } : {}) }
+}
+
+/** A colour as a background, with the text that reads on it: the one given, or for a hex colour dark or light, whichever reads better. */
+const backgroundOf = ({ stops, text }: { stops: string[]; text?: string }): Paint => {
+  if (stops.length > 1) {
+    if (text) return { gradient: stops, color: text }
+    const texts = [...new Set(stops.map(stop => textFor(rgbOf(stop) ?? [0, 0, 0])))]
     return texts.length === 1 && texts[0] ? { gradient: stops, color: texts[0] } : { gradient: stops, hasTextPerColour: true }
   }
-  // One colour (of stops that can't be mixed, the first): a hex one gets its text.
+  const first = stops[0] ?? 'suggestion'
   const rgb = rgbOf(first)
-  return { backgroundColor: first, ...(fg ? { color: fg } : rgb ? { color: textFor(rgb) } : {}) }
+  return { backgroundColor: first, ...(text ? { color: text } : rgb ? { color: textFor(rgb) } : {}) }
+}
+
+/** A colour as the text's own. */
+const textOf = ({ stops }: { stops: string[] }): Paint => (stops.length > 1 ? { gradient: stops, isTextGradient: true } : { color: stops[0] ?? 'suggestion' })
+
+/** The sentence's paint: its style in its colour. */
+export function sentencePaint(style: HighlightStyle, colour: string): Paint {
+  const c = parseColour(colour)
+  if (style === 'reverse') return { inverse: true }
+  if (style === 'none') return {}
+  if (style === 'underline') return { underline: true, ...textOf(c) }
+  if (style === 'bold') return { weight: 'bold', ...textOf(c) }
+  return backgroundOf(c)
+}
+
+/**
+ * The paint of the word being heard, inside the sentence's: underlined or
+ * bold on top of the sentence's own paint, or a `block` of colour. A mark the
+ * sentence carries already (an underline in an underlined sentence) would
+ * not show, so the word is a block then. In a sentence that is on the colour
+ * a block swaps the colour and its text; elsewhere it is the colour as a
+ * background.
+ */
+export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string): Paint | undefined {
+  if (mark === 'off') return undefined
+  const sentence = sentencePaint(style, colour)
+  if (mark === 'underline' && style !== 'underline') return { ...sentence, underline: true }
+  if (mark === 'bold' && style !== 'bold') return { ...sentence, weight: 'bold' }
+  return style === 'background' ? { ...sentence, inverse: true } : backgroundOf(parseColour(colour))
+}
+
+/**
+ * The style and colour in force. In 0.9.2 and before, `highlight` held
+ * `reverse` or the background colour itself (`yellow`, `#f1fa8c/#282a36`):
+ * such a value is still a background in that colour.
+ */
+export function highlightOf(highlight: string, colour: string): { style: HighlightStyle; colour: string } {
+  const value = highlight.trim()
+  const style = STYLES.find(name => name === value.toLowerCase())
+  if (style) return { style, colour }
+  return value ? { style: 'background', colour: value } : { style: 'reverse', colour }
 }
 
 /** A gradient's colour at `t`, 0 to 1, mixed between its nearest two stops. */
@@ -916,25 +1050,35 @@ export function gradientAt(stops: string[], t: number): string {
 }
 
 /** The Paint as Text props at `t` along the sentence, 0 to 1. */
-export const paintAt = ({ gradient, hasTextPerColour, ...rest }: Paint, t: number) => {
+export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, ...rest }: Paint, t: number) => {
   if (!gradient) return rest
-  const backgroundColor = gradientAt(gradient, t)
-  const rgb = hasTextPerColour ? rgbOf(backgroundColor) : undefined
-  return { ...rest, backgroundColor, ...(rgb ? { color: textFor(rgb) } : {}) }
+  const at = gradientAt(gradient, t)
+  if (isTextGradient) return { ...rest, color: at }
+  const rgb = hasTextPerColour ? rgbOf(at) : undefined
+  return { ...rest, backgroundColor: at, ...(rgb ? { color: textFor(rgb) } : {}) }
 }
 
-/** The colour a mark beside the line takes: the highlight's own. */
-const accentOf = (p: Paint) => p.gradient?.[0] ?? p.backgroundColor ?? (p.inverse ? 'text' : p.color) ?? 'suggestion'
-
 /**
- * The look of a read in the message: the sentence's paint; what marks the
- * line it is on (`bar`, a bar in the margin beside it; `box`, a frame around
- * it); and whether the rest of the message is dimmed while it is read.
+ * The look of a read in the message: the sentence's paint and, where the
+ * word being heard is marked, the word's; `accent`, the colour itself, which
+ * the marks beside the line take; what marks the line (`bar`, a bar in the
+ * margin beside it; `box`, a frame around it); and whether the rest of the
+ * message is dimmed while it is read.
  */
-export type ReadLook = { paint: Paint; mark: 'none' | 'bar' | 'box'; dim: boolean }
+export type ReadLook = { paint: Paint; word?: Paint; accent: string; mark: 'none' | 'bar' | 'box'; dim: boolean }
+const chosenHighlight = () => highlightOf(str('highlight', 'reverse'), str('highlightColor', 'accent'))
+const wordMark = (): WordMark => WORD_MARKS.find(mark => mark === str('highlightWord', 'off')) ?? 'off'
 const readLook = (): ReadLook => {
+  const { style, colour } = chosenHighlight()
   const mark = str('highlightMark', 'none')
-  return { paint: parseHighlight(str('highlight', 'reverse')), mark: mark === 'bar' || mark === 'box' ? mark : 'none', dim: bool('dimRest', false) }
+  const word = wordPaint(wordMark(), style, colour)
+  return {
+    paint: sentencePaint(style, colour),
+    ...(word ? { word } : {}),
+    accent: parseColour(colour).stops[0] ?? 'suggestion',
+    mark: mark === 'bar' || mark === 'box' ? mark : 'none',
+    dim: bool('dimRest', false),
+  }
 }
 
 /**
@@ -1015,29 +1159,33 @@ type Ui = Elements[RenderSurface]
  * The frame around the line being read (`box`): its left side in the margin,
  * so the text stays where it was. It adds a row above and below the line.
  */
-const boxFrame = (look: ReadLook) => (look.mark === 'box' ? { borderStyle: 'round', borderColor: accentOf(look.paint), marginLeft: -1 } : {})
+const boxFrame = (look: ReadLook) => (look.mark === 'box' ? { borderStyle: 'round', borderColor: look.accent, marginLeft: -1 } : {})
 
 /**
- * Runs as Text pieces: each in its own style, those read on the paint (a
- * gradient a character at a time, `t` giving each one's place along it), the
- * others dimmed where the look dims the rest. A web address is drawn as a
+ * Runs as Text pieces: each in its own style, those read on the paint (the
+ * word being heard on its own; a gradient a character at a time, `t` giving
+ * each one's place along it), the others dimmed where the look dims the rest. A web address is drawn as a
  * link holding its text: left as plain text, the terminal made it a link of
  * its own and dropped the background.
  */
 function paintRuns({ Text, Link }: Ui, runs: InlineRun[], look: ReadLook, t: (k: number) => number): RenderElement[] {
+  const hasGradient = !!(look.paint.gradient ?? look.word?.gradient)
   let k = 0
   return runs.map(r => {
     const own = { ...styleProps(r.style), ...(look.dim && !r.isRead ? { dimColor: true } : {}) }
+    const paint = r.isWord && look.word ? look.word : look.paint
+    const from = k
+    if (r.isRead && hasGradient) k += graphemes(r.text).length
     const piece = !r.isRead ? (
       <Text {...own}>{r.text}</Text>
-    ) : look.paint.gradient ? (
+    ) : paint.gradient ? (
       <Text {...own}>
-        {graphemes(r.text).map(ch => (
-          <Text {...paintAt(look.paint, t(k++))}>{ch}</Text>
+        {graphemes(r.text).map((ch, n) => (
+          <Text {...paintAt(paint, t(from + n))}>{ch}</Text>
         ))}
       </Text>
     ) : (
-      <Text {...own} {...paintAt(look.paint, 0)}>
+      <Text {...own} {...paintAt(paint, 0)}>
         {r.text}
       </Text>
     )
@@ -1054,7 +1202,7 @@ const markBar = ({ Box, Text }: Ui, look: ReadLook) =>
   look.mark === 'bar'
     ? [
         <Box position="absolute" top={0} left={-2} width={1} height="100%" overflow="hidden">
-          <Text color={accentOf(look.paint)}>{Array.from({ length: 60 }, () => '▌').join('\n')}</Text>
+          <Text color={look.accent}>{Array.from({ length: 60 }, () => '▌').join('\n')}</Text>
         </Box>,
       ]
     : []
@@ -1068,13 +1216,13 @@ const markBar = ({ Box, Text }: Ui, look: ReadLook) =>
  * to paint one. Undefined where the line is in a code block, which only draws
  * right whole; a table has its own drawing.
  */
-function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string): RenderElement | undefined {
+function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string, word?: { start: number; end: number }): RenderElement | undefined {
   const lineStart = raw.lastIndexOf('\n', at.start - 1) + 1
   const lineEnd = raw.indexOf('\n', at.end) < 0 ? raw.length : raw.indexOf('\n', at.end)
   const line = raw.slice(lineStart, lineEnd)
   const linesBefore = raw.slice(0, lineStart).split('\n').length - 1
   if (fencedLines(raw.split('\n'))[linesBefore]) return undefined
-  if (/^\s*\|/.test(line)) return drawTable($, e, raw, at, lead)
+  if (/^\s*\|/.test(line)) return drawTable($, e, raw, at, lead, word)
 
   const ui = $.ui.resolve(e)
   const { Box, Text } = ui
@@ -1094,7 +1242,7 @@ function drawRead($: $, e: MessageEvent, raw: string, at: { start: number; end: 
   const skipped = (marker?.[0] ?? heading?.[0] ?? quote?.[0] ?? '').length
   const depth = heading?.[1]?.length ?? 0
   const lineStyle = depth === 1 ? { weight: 'bold' as const, italic: true, underline: true } : depth > 1 ? { weight: 'bold' as const } : quote ? { italic: true } : {}
-  const runs = inlineRuns(raw, lineStart + skipped, lineEnd, at)
+  const runs = inlineRuns(raw, lineStart + skipped, lineEnd, at, word)
   const readCount = runs.filter(r => r.isRead).reduce((n, r) => n + graphemes(r.text).length, 0)
   const pieces = paintRuns(ui, runs, look, k => (readCount > 1 ? k / (readCount - 1) : 0))
 
@@ -1177,16 +1325,28 @@ export type TableLayout = {
 /**
  * A markdown table laid out to draw: its rows (header first), each cell's
  * inline runs, the columns' widths and alignments. `readLine` is the index,
- * among `lines`, of the row being read. Undefined if it isn't a table.
+ * among `lines`, of the row being read, and `word` where in that line the
+ * word being heard is. Undefined if it isn't a table.
  */
-export function layoutTable(lines: string[], readLine: number): TableLayout | undefined {
-  const split = (line: string) =>
-    line
-      .trim()
-      .replace(/^\|/, '')
+export function layoutTable(lines: string[], readLine: number, word?: { start: number; end: number }): TableLayout | undefined {
+  // A line's cells, each with where its text starts in the line.
+  const cellsOf = (line: string) => {
+    let body = line.trim()
+    let at = line.length - line.trimStart().length
+    if (body.startsWith('|')) {
+      body = body.slice(1)
+      at += 1
+    }
+    return body
       .replace(/(?<!\\)\|$/, '')
       .split(/(?<!\\)\|/)
-      .map(c => c.trim().replace(/\\\|/g, '|'))
+      .map(part => {
+        const cell = { text: part.trim().replace(/\\\|/g, '|'), at: at + part.length - part.trimStart().length, isEscaped: /\\\|/.test(part) }
+        at += part.length + 1
+        return cell
+      })
+  }
+  const split = (line: string) => cellsOf(line).map(c => c.text)
   const sep = lines.findIndex(l => /^\s*\|?(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/.test(l))
   if (sep !== 1) return undefined
   const aligns = split(lines[1] ?? '').map(c => (c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left') as TableLayout['aligns'][number])
@@ -1195,7 +1355,10 @@ export function layoutTable(lines: string[], readLine: number): TableLayout | un
     .filter(({ i }) => i !== sep)
     .map(({ line, i }) => {
       const isRead = i === readLine
-      const cells = split(line).map(c => inlineRuns(c, 0, c.length, isRead ? { start: 0, end: c.length } : { start: 0, end: 0 }))
+      const cells = cellsOf(line).map(({ text: c, at, isEscaped }) =>
+        // The word in the cell's own places; a cell with an escaped pipe has lost count of them.
+        inlineRuns(c, 0, c.length, isRead ? { start: 0, end: c.length } : { start: 0, end: 0 }, isRead && word && !isEscaped ? { start: word.start - at, end: word.end - at } : undefined),
+      )
       return { cells, isHeader: i === 0, isRead }
     })
   const columns = Math.max(...rows.map(r => r.cells.length))
@@ -1291,7 +1454,7 @@ export function wrapRuns(runs: InlineRun[], width: number): InlineRun[][] {
  * Undefined where not even that fits, which leaves Claude Code's table with
  * the row in bold.
  */
-function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string): RenderElement | undefined {
+function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end: number }, lead: string, word?: { start: number; end: number }): RenderElement | undefined {
   // The table: the run of `|` lines around the sentence.
   const starts = [0, ...[...raw.matchAll(/\n/g)].map(m => (m.index ?? 0) + 1)]
   const lineOf = (pos: number) => starts.findLastIndex(st => st <= pos)
@@ -1303,7 +1466,8 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
   while (isRow(first - 1)) first--
   while (isRow(last + 1)) last++
   const lines = Array.from({ length: last - first + 1 }, (_, k) => lineText(first + k))
-  const table = layoutTable(lines, at0 - first)
+  const rowStart = starts[at0] ?? 0
+  const table = layoutTable(lines, at0 - first, word && { start: word.start - rowStart, end: word.end - rowStart })
   if (!table) return undefined
   // The conversation's column (only that, beside a docked pane), less the
   // lead and a margin at the right.
@@ -1342,7 +1506,7 @@ function drawTable($: $, e: MessageEvent, raw: string, at: { start: number; end:
 function tableGrid(ui: Ui, table: TableLayout, widths: number[], look: ReadLook): RenderElement[] {
   const { Box, Text } = ui
   const dim = look.dim ? { dimColor: true } : {}
-  const accent = accentOf(look.paint)
+  const accent = look.accent
   const isBoxed = look.mark === 'box'
   const rule = (l: string, m: string, r: string, isFrame = false) => (
     <Text {...(isFrame ? { color: accent } : dim)}>{l + widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
@@ -1373,7 +1537,7 @@ function tableGrid(ui: Ui, table: TableLayout, widths: number[], look: ReadLook)
             const align = r.isHeader ? 'center' : (table.aligns[c] ?? 'left')
             const left = align === 'right' ? gap : align === 'center' ? Math.floor(gap / 2) : 0
             const front = pad(left + 1)
-            const text = paintRuns(ui, runs, look, at(runs.reduce((n, u) => n + [...u.text].length, 0)))
+            const text = paintRuns(ui, runs, look, at(runs.reduce((n, u) => n + graphemes(u.text).length, 0)))
             const tail = pad(gap - left + 1)
             x += 1 // the bar after the cell
             return (
@@ -1562,7 +1726,10 @@ async function drawMessage($: $, e: MessageEvent, raw: string, key: string, lead
   const at = await read($, cursor)
   if (at === null || at.key !== key || !at.text) return next(e)
   const where = findSentence(raw, at.text)
-  const own = where && drawRead($, e, raw, where, lead)
+  // Only the row being read asks for the word, so only it redraws with each one.
+  const heard = where && wordMark() !== 'off' ? await read($, heardWord) : null
+  const word = where && heard && heard.key === key && heard.text === at.text ? findWord(where, heard) : undefined
+  const own = where && drawRead($, e, raw, where, lead, word)
   if (own) return own
   const marked = markSentence(raw, at.text)
   return next(marked ? ({ ...e, props: { ...e.props, text: marked } } as MessageEvent) : e)
@@ -1653,6 +1820,7 @@ const HELP = [
   '/read-along voices [GROUP]  list the installed voices',
   '/read-along auto replies off|final|all, auto mine on|off, auto thinking on|off',
   '/read-along words on|off    say numbers and symbols as words (asks Claude Haiku first)',
+  '/read-along highlight STYLE [COLOUR]  background|underline|bold|reverse|none, and a colour: marker, #7d1010/#ffffff',
   "/read-along save            make this session's choices the defaults",
   "/read-along reset           this session's choices back to the saved defaults (asks first)",
   "/read-along reset defaults  the saved settings back to the plugin's own (asks first)",
@@ -1671,12 +1839,15 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'read-along',
-      description: 'Read-along: open its settings, or read | stop | pause | speed N | voice NAME | voices | auto … | words on|off | save | reset | doctor | setup | restart | help',
-      argumentHint: '[read|stop|pause|speed N|voice NAME|voices|auto …|words on|off|save|reset [defaults]|doctor|setup|restart|help]',
+      description: 'Read-along: open its settings, or read | stop | pause | speed N | voice NAME | voices | auto … | words on|off | highlight STYLE [COLOUR] | save | reset | doctor | setup | restart | help',
+      argumentHint: '[read|stop|pause|speed N|voice NAME|voices|auto …|words on|off|highlight STYLE [COLOUR]|save|reset [defaults]|doctor|setup|restart|help]',
       immediate: true, // `/read-along stop` typed while Claude answers runs then, not after the turn
     })
     ticker?.cancel()
     ticker = $.clock.every(400, () => tick($))
+    wordTicker?.cancel()
+    wordTicker = $.clock.every(WORD_EVERY, () => wordTick($))
+    void loadOwnColour($)
     checkBandSoon()
     $.ui.status(undefined) // read-along pins no status line; clear one an older version left
     // Start the service and load the voices now, so the first read starts at once.
@@ -1853,6 +2024,16 @@ async function runCommand($: $, args: string): Promise<{ text: string }> {
       return { text: verb === 'stop' ? 'Stopped.' : 'Paused or resumed.' }
     case 'read':
       return { text: (await readLast($)) ? 'Reading the last reply.' : 'No reply to read yet.' }
+    case 'highlight': {
+      // highlight STYLE [COLOUR], or highlight COLOUR: `highlight underline`, `highlight background #7d1010/#ffffff`, `highlight marker`.
+      const style = STYLES.find(name => name === (rest[0] ?? '').toLowerCase())
+      const colour = rest.slice(style ? 1 : 0).join('')
+      if (!style && !colour) return { text: `Usage: /read-along highlight ${STYLES.join('|')} [COLOUR], where COLOUR is ${Object.keys(COLOURS).join(', ')} or your own, such as #7d1010/#ffffff` }
+      if (colour) await setColour($, colour)
+      if (style) await setStyle($, style)
+      const chosen = chosenHighlight()
+      return { text: `Highlight: ${chosen.style}${chosen.style === 'reverse' || chosen.style === 'none' ? '' : `, ${chosen.colour}`}.` }
+    }
     case 'speed': {
       const speed = Number(arg)
       if (!Number.isFinite(speed) || speed <= 0) return { text: 'Usage: /read-along speed 1.5' }
@@ -1928,45 +2109,102 @@ async function runCommand($: $, args: string): Promise<{ text: string }> {
   }
 }
 
-/** A sample read in the settings pane: its middle sentence is the one heard. */
+/** Saves one of the plugin's settings at once, and says so where that is refused (a setting an organization holds). */
+async function setOption($: $, key: string, value: string | boolean) {
+  const { deny } = await $.config.set({ key: `read-along.${key}`, value })
+  if (deny) $.ui.toast(`Read-along: ${key} not saved (${deny})`)
+}
+
+/**
+ * Keeps a highlight colour of the person's own (any that isn't one of
+ * COLOURS), for the settings pane to offer again once another is chosen: in
+ * the plugin's store, so every session has it, and in state for the pane.
+ */
+async function rememberOwn($: $, colour: string) {
+  const own = colour.trim()
+  if (!own || hasOwn(COLOURS, own.toLowerCase()) || (await read($, ownColour)) === own) return
+  await update($, ownColour, () => own)
+  try {
+    await $.store.set('ownColour', own)
+  } catch {
+    // kept for this session only
+  }
+}
+
+async function loadOwnColour($: $) {
+  try {
+    const kept = await $.store.get('ownColour')
+    if (typeof kept === 'string' && kept.trim() && (await read($, ownColour)) !== kept) await update($, ownColour, () => kept)
+    await rememberOwn($, chosenHighlight().colour)
+  } catch {
+    // the pane offers the colours by name
+  }
+}
+
+/**
+ * Sets the sentence's style. A colour that `highlight` itself held (0.9.2
+ * and before) moves to its own setting first, so the style takes its place
+ * without losing it.
+ */
+async function setStyle($: $, style: HighlightStyle) {
+  const { colour } = chosenHighlight()
+  if (colour !== str('highlightColor', 'accent')) await setOption($, 'highlightColor', colour)
+  await setOption($, 'highlight', style)
+}
+
+/** Sets the highlight's colour, by name or one's own, and keeps one's own to offer again. */
+async function setColour($: $, value: string) {
+  const colour = value.trim()
+  if (!colour) return
+  const chosen = chosenHighlight()
+  await rememberOwn($, chosen.colour)
+  await rememberOwn($, colour)
+  await setOption($, 'highlightColor', colour)
+  // A colour that `highlight` itself held would still win: the style takes its place.
+  if (!STYLES.some(style => style === str('highlight', 'reverse').trim().toLowerCase())) await setOption($, 'highlight', chosen.style)
+}
+
+/** A sample read in the settings pane: its middle sentence is the one heard, `being` the word. */
 const SAMPLE = 'The sentence before. The sentence being read, with **bold** and `code` in it. The next one waits.'
 
 /**
- * The settings pane's highlight rows: the looks by name, the mark beside the
- * line and the dimming, each saved at once, over a sample drawn as a read is.
+ * The settings pane's highlight rows, each saved at once, over a sample
+ * drawn as a read is: the sentence's style; the colour, by name or one's
+ * own (typed, and offered again after another is chosen); the mark on the
+ * word being heard; the mark beside the line; the dimming.
  */
-function highlightRows($: $, e: RenderInput<'Pane'>): RenderElement {
+async function highlightRows($: $, e: RenderInput<'Pane'>): Promise<RenderElement> {
   const ui = $.ui.resolve(e)
-  const { Box, Text, Button } = ui
+  const { Box, Text, Button, Input } = ui
   const look = readLook()
-  const chosen = str('highlight', 'reverse').trim()
-  const name = hasOwn(HIGHLIGHTS, chosen.toLowerCase()) ? chosen.toLowerCase() : chosen ? null : 'reverse'
+  const { style, colour } = chosenHighlight()
+  const named = hasOwn(COLOURS, colour.trim().toLowerCase()) ? colour.trim().toLowerCase() : null
+  const own = named === null ? colour.trim() : await read($, ownColour)
   const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
-  const set = (key: string, value: string | boolean) => $.config.set({ key: `read-along.${key}`, value })
   const from = SAMPLE.indexOf('The sentence being')
   const to = SAMPLE.indexOf(' The next')
-  const runs = inlineRuns(SAMPLE, 0, SAMPLE.length, { start: from, end: to })
+  const word = SAMPLE.indexOf('being')
+  const runs = inlineRuns(SAMPLE, 0, SAMPLE.length, { start: from, end: to }, look.word ? { start: word, end: word + 'being'.length } : undefined)
   const count = runs.filter(r => r.isRead).reduce((n, r) => n + graphemes(r.text).length, 0)
   const frame = boxFrame(look)
+  const row = (label: string, buttons: RenderElement[]) => (
+    <Box columnGap={1} flexWrap="wrap">
+      <Text dimColor>{label}</Text>
+      {buttons}
+    </Box>
+  )
   return (
     <Box key="look" flexDirection="column">
       <Text weight="bold">Highlight</Text>
-      <Box columnGap={1} flexWrap="wrap">
-        {Object.keys(HIGHLIGHTS).map(v => (
-          <Button key={`hl-${v}`} label={v} variant={pick(name === v)} onPress={() => set('highlight', v)} />
-        ))}
-        {name === null ? [<Text dimColor>{`yours: ${chosen}`}</Text>] : []}
-      </Box>
-      <Box columnGap={1} flexWrap="wrap">
-        <Text dimColor>mark the line:</Text>
-        {(['none', 'bar', 'box'] as const).map(v => (
-          <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => set('highlightMark', v)} />
-        ))}
-        <Text dimColor>dim the rest:</Text>
-        {(['off', 'on'] as const).map(v => (
-          <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => set('dimRest', v === 'on')} />
-        ))}
-      </Box>
+      {row('Sentence:', STYLES.map(v => <Button key={`style-${v}`} label={v} variant={pick(style === v)} onPress={() => setStyle($, v)} />))}
+      {row('Colour:', [
+        ...Object.keys(COLOURS).map(v => <Button key={`colour-${v}`} label={v} variant={pick(named === v)} onPress={() => setColour($, v)} />),
+        ...(own ? [<Button key="colour-own" label={`yours: ${own}`} variant={pick(named === null)} onPress={() => setColour($, own)} />] : []),
+      ])}
+      <Input key="colour-new" label="Your own colour" placeholder="#7d1010, or #7d1010/#ffffff to set the text's colour too" submitLabel="use" onSubmit={value => setColour($, value)} />
+      {row('Word being heard:', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />))}
+      {row('Line:', (['none', 'bar', 'box'] as const).map(v => <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => setOption($, 'highlightMark', v)} />))}
+      {row('Dim the rest:', (['off', 'on'] as const).map(v => <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => setOption($, 'dimRest', v === 'on')} />))}
       <Box marginTop={1} paddingLeft={2}>
         <Box flexGrow={1} flexShrink={1} {...frame}>
           {markBar(ui, look)}
@@ -2099,9 +2337,9 @@ async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement
             <Button key={`player-${v}`} label={v} variant={pick(playerAt() === v)} onPress={() => $.config.set({ key: 'read-along.player', value: v })} />
           ))}
         </Box>
-        {highlightRows($, e)}
+        {await highlightRows($, e)}
         <Text dimColor>
-          Choices here last for this conversation, a resume included, until you save them; the player and the highlight are saved at once. Voice lists, icons, the message buttons and a highlight in colours of your own are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
+          Choices here last for this conversation, a resume included, until you save them; the player and the highlight are saved at once. Voice lists, icons and the message buttons are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
         </Text>
       </Box>
       <Box columnGap={1}>

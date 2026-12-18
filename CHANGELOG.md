@@ -18,13 +18,22 @@
   italics, a task its checkbox, inline code and links their colours, a line
   break stays a break, and a table's header is centred and regular. The
   voice no longer says the `x` of a ticked task.
-- Highlight looks: `accent` and `soft` (your theme's colours), `marker`, the
-  gradients `sunset`, `ocean` and `aurora`, `underline` and `bold`, besides
-  `reverse` and colours of your own; hex colours joined by `>` make a
-  gradient of your own. Two new settings: mark the line being read with a
-  bar in the margin or a frame, and dim the rest of the message while it's
-  read. The settings pane has them all, over a sample drawn in the look
-  chosen.
+- The highlight has a style and a colour, set apart. The style is how the
+  sentence is marked: `background`, `underline`, `bold`, `reverse` (as
+  before) or `none`. The colour is by name (`accent`, `soft`, `orange`,
+  `green`, `red` and `plain` from your theme, `marker`, and the gradients
+  `sunset`, `ocean` and `aurora`) or your own, typed in the settings pane or
+  with `/read-along highlight background #7d1010/#ffffff`; hex colours
+  joined by `>` make a gradient. Your own colour stays on offer in the pane
+  after you pick another. A colour kept in the highlight setting by 0.9.2
+  still works, as a background in that colour.
+- Mark the word being heard, optional: underlined, bold or on a block of
+  colour inside the sentence. The Windows voices and Kokoro on PyTorch say
+  when each word starts; for other voices the service works it out from the
+  sound, usually to within a word.
+- Two more settings for the read: mark the line with a bar in the margin or
+  a frame, and dim the rest of the message. The settings pane has them all,
+  over a sample drawn in the look chosen.
 - This session's choices last with the conversation: a resume or a
   compaction keeps them (a rewind goes back to the choices of that moment).
   Only what you changed is kept, so defaults you save later still apply to

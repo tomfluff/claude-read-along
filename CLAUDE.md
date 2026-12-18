@@ -93,6 +93,21 @@ that have one.
   and `tmux capture-pane -e`. Claude Code draws 256 colours when `TMUX` is
   set; run it with `env -u TMUX TERM=xterm-256color COLORTERM=truecolor`
   to see gradients as they are.
+- The word being heard: an engine's `stream` may yield, last, a list of
+  marks `(seconds, start, end)`; speakd.py keeps them per sentence and falls
+  back to `guess_words` (silence at the ends, pauses matched to punctuation,
+  words by length). Windows marks come from `SpeakProgress` through a small
+  compiled class, since a script block can't run on the event's thread; an
+  old Desktop voice (David) reports times past the end of its speech, which
+  is why marks are checked against the speech's length. The mod keeps the
+  word in its own `$.state` value, read only by the row being read, and
+  asks for it on a second clock (140 ms) that runs only while a read plays.
+- Inside tmux Claude Code draws 256 colours unless
+  `CLAUDE_CODE_TMUX_TRUECOLOR=1` is set (found in 2.1.352), so a gradient is
+  a few blocks there. A terminal with no bold weight installed for its font
+  shows a faint bold of its own making (WezTerm: "Will synthesize bold").
+- A pane's settings written with `$.config.set` don't show in a session
+  started with `--settings FILE` naming the same option: that file wins.
 - GitHub READMEs play no video or audio from repository files: relative links,
   `<video>` tags, blob or raw URLs and an MP3 renamed to `.mp4` all failed
   (2026-10-11). The README uses a GIF; the web page plays the real files.
