@@ -94,7 +94,8 @@ test('the player under the prompt is short, at the end of the hint line, with th
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: ['focus'] } })
   for (const key of ['hint-last', 'hint-settings', 'hint-voice', 'hint-slower', 'hint-faster', 'hint-auto']) expect(await ui.find({ key })).toBeDefined()
   const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('focus') // the footer's own labels are kept
+  expect(drawn).toContain('"type":"engine"') // the slot's own drawing is kept: the footer's labels, another mod's
+  expect(drawn).toContain('"·"') // and set apart
   expect(drawn).toContain('"flexWrap":"nowrap"') // one line
   expect(drawn).not.toContain('last reply') // glyphs, not words
   expect(drawn).toContain('"hotkey":"r"') // the only player at the prompt, so the keys are its
@@ -127,6 +128,62 @@ test('a player setting that names message, from before, still gives the buttons 
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn.split('"key":"m6-play"').length - 1).toBe(1)
   expect(drawn).not.toContain('"display":"none"')
+})
+
+test('a player setting of message alone, from before, with the buttons off, still shows the buttons', { options: { player: 'message', buttons: 'off' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm8' })
+  expect(await ui.find({ key: 'm8-play' })).toBeDefined() // 0.9.2 showed the read under the message; nothing else shows a player here
+})
+
+test('moving off message saves the buttons first, so a refused save leaves the player as it was', { options: { player: 'band+message' } }, async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  on('config.set', async ($, e) => {
+    sets.push({ key: e.key, value: e.value })
+    return e.key === 'read-along.buttons' ? { value: undefined, deny: 'held by policy' } : { value: e.value }
+  })
+  on('ui.toast', async () => ({ value: undefined }))
+  const ui = await paneMount($, on, 'player')
+  await ui.press({ key: 'place-hint-on' })
+  await ui.press({ key: 'buttons-hover' })
+  expect(sets.filter(s => s.key === 'read-along.player')).toEqual([]) // `message` stays named, so the buttons stay
+})
+
+test('two presses on auto-read or on the voice before a redraw both land', { options: { player: 'hint', voices: 'main=auto, kokoro:af_heart, kokoro:am_adam' } }, async ($, on) => {
+  const writes: { autoReadReplies?: string; voices?: Record<string, string> }[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    writes.push(e.value as never)
+    return next(e)
+  })
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })
+  await Promise.all([ui.press({ key: 'hint-auto' }), ui.press({ key: 'hint-auto' })])
+  expect(writes.at(-1)?.autoReadReplies).toBe('all') // off, then final, then all
+  await Promise.all([ui.press({ key: 'hint-voice' }), ui.press({ key: 'hint-voice' })])
+  expect(writes.at(-1)?.voices?.main).toBe('kokoro:am_adam')
+})
+
+test('while a read plays, the player under the prompt has its controls, and leaves the keys to the band', { options: { player: 'band+hint' } }, async ($, on) => {
+  await mountReading($, on, 'One. Two.', 'One.', 'hp')
+  const under = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })
+  for (const key of ['hint-toggle', 'hint-stop', 'hint-back', 'hint-forward', 'hint-settings']) expect(await under.find({ key })).toBeDefined()
+  expect(await under.find({ key: 'hint-last' })).toBeUndefined()
+  expect(JSON.stringify(await under.drawn())).not.toContain('"hotkey"')
+})
+
+test('in a narrow column the players give up auto-read and the speed before they wrap', { options: { player: 'band+hint' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const above = async (columns: number) => JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: columns } as never })).drawn())
+  expect(await above(120)).toContain('auto-read off')
+  const narrow = await above(52)
+  expect(narrow).not.toContain('auto-read off')
+  expect(narrow).toContain('"key":"last"')
+  expect(narrow).toContain('"key":"settings"')
+  const under = async (columns: number) => $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: ['accept edits'] }, viewport: { columns, rows: 30, isFullscreen: true } } as never)
+  expect(await (await under(120)).find({ key: 'hint-auto' })).toBeDefined()
+  const short = await under(60)
+  expect(await short.find({ key: 'hint-auto' })).toBeUndefined()
+  expect(await short.find({ key: 'hint-last' })).toBeDefined()
 })
 
 test('without the player under the prompt, the footer is the engine\'s own', async ($, on) => {
@@ -274,6 +331,8 @@ test('the word being heard always shows inside its sentence', async () => {
           expect(ratio(at.backgroundColor ?? '', at.color ?? '')).toBeGreaterThanOrEqual(4.5) // the word reads
           // Seen, without glare: off the sentence's colour, but nowhere near the black-on-white of swapped colours.
           const under = paintAt(sentence, t, mode).backgroundColor
+          // Reversed, the sentence's background is the theme's text colour.
+          if (style === 'reverse') expect(ratio(at.backgroundColor ?? '', mode === 'dark' ? '#ffffff' : '#000000')).toBeGreaterThan(1.15)
           if (under?.startsWith('#')) {
             expect(ratio(at.backgroundColor ?? '', under)).toBeGreaterThan(1.15)
             expect(ratio(at.backgroundColor ?? '', under)).toBeLessThan(3)
@@ -404,6 +463,10 @@ test('a mod that hides the band is noticed, once a session', { plugins: [bandHog
   await clock.advance(3500)
   await clock.advance(2000)
   expect(toasts.filter(t => t.includes('another mod draws over the player')).length).toBe(1)
+  // The player under the prompt stands in, the keys with it.
+  const under = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })).drawn())
+  expect(under).toContain('"key":"hint-last"')
+  expect(under).toContain('"hotkey":"r"')
 })
 
 test('a band passed on is not reported, and the check redraws no message', async ($, on) => {
@@ -538,6 +601,28 @@ test('looks: the word being heard is marked inside the sentence, in a line and i
   expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":["First "]')
   expect(drawn).toContain('"weight":"bold","backgroundColor":"#ad2f29","color":"#ffffff"},"children":["item"]') // the word: the colour a step lighter, its bold kept
   expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":[" here."]')
+})
+
+test('looks: the block shade chosen reaches the word being heard', { options: { highlight: 'background', highlightColor: '#7d1010/#ffffff', highlightWord: 'block', highlightWordShade: 'darker' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'shade', 80, [6, 10])
+  const darker = wordPaint('block', 'background', '#7d1010/#ffffff', 'dark', 'darker')!
+  expect(darker.backgroundColor).not.toBe('#ad2f29')
+  expect(drawn).toContain(`"backgroundColor":"${darker.backgroundColor}","color":"${darker.color}"},"children":["item"]`)
+})
+
+test('looks: on a light theme the word is worked out from its colours, and the buttons that stay sit on its ground', { options: { highlight: 'background', highlightColor: 'accent', highlightWord: 'block', buttons: 'always' } }, async ($, on) => {
+  on('config.list', async () => ({ value: [{ key: 'theme', value: 'light' }] as never }))
+  const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'light', 80, [6, 10])
+  const light = wordPaint('block', 'background', 'accent', 'light')!
+  expect(light).not.toEqual(wordPaint('block', 'background', 'accent', 'dark'))
+  expect(drawn).toContain(`"backgroundColor":"${light.backgroundColor}","color":"${light.color}"},"children":["item"]`)
+  expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1,"flexWrap":"nowrap","backgroundColor":"white"')
+})
+
+test('looks: on a theme the table does not hold, the word keeps the sentence\'s colours, underlined and bold', { options: { highlight: 'background', highlightColor: 'accent', highlightWord: 'block' } }, async ($, on) => {
+  on('config.list', async () => ({ value: [{ key: 'theme', value: 'dark-ansi' }] as never }))
+  const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'ansi', 80, [6, 10])
+  expect(drawn).toMatch(/"underline":true,[^}]*"weight":"bold"[^}]*\},"children":\["item"\]|"weight":"bold"[^}]*"underline":true[^}]*\},"children":\["item"\]/)
 })
 
 test('looks: in a table the word is marked in its own cell', { options: { highlight: 'underline', highlightColor: 'marker', highlightWord: 'bold' } }, async ($, on) => {
@@ -908,12 +993,12 @@ test("the player's places are each on or off on their own", { options: { player:
   await ui.press({ key: 'place-band-off' })
   await ui.press({ key: 'buttons-off' })
   expect(sets).toEqual([
-    { key: 'read-along.player', value: 'band+hint' }, // `message` leaves the setting,
-    { key: 'read-along.buttons', value: 'always' }, // kept as the buttons' always
-    { key: 'read-along.player', value: 'none' },
+    { key: 'read-along.buttons', value: 'always' }, // what `message` stood for, kept as the buttons' always,
+    { key: 'read-along.player', value: 'band+hint' }, // and then the word leaves the setting
     { key: 'read-along.buttons', value: 'always' },
-    { key: 'read-along.player', value: 'band' },
+    { key: 'read-along.player', value: 'none' },
     { key: 'read-along.buttons', value: 'off' },
+    { key: 'read-along.player', value: 'band' },
   ])
   expect(toasts).toEqual(['Read-along player: at the end of the line under the prompt, always there.']) // said on turning one on
 })
@@ -1306,6 +1391,19 @@ test('with the buttons that stay, each button is drawn once on the message being
   const drawn = await mountReading($, on, 'One. Two.', 'One.', 'dup')
   expect(drawn.split('"key":"dup-play"').length - 1).toBe(1)
   expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)
+})
+
+test('the buttons that stay carry the time at the corner, and give up the time and then the speed in a narrow column', { options: { buttons: 'always' } }, async ($, on) => {
+  const corner = (drawn: string) => drawn.slice(drawn.indexOf('"position":"absolute","top":0,"right":0'))
+  const wide = corner(await mountReading($, on, 'One. Two.', 'One.', 'wide', 80))
+  expect(wide).toContain('"key":"wide-stop"')
+  expect(wide).toContain('0:00')
+  expect(wide).toContain('"key":"wide-faster"')
+  const narrow = corner(JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: 'One. Two.', isFirstOfReply: true }, viewport: { columns: 36, rows: 44, isFullscreen: true }, requestId: 'narrow' })).drawn()))
+  expect(narrow).toContain('"key":"narrow-play"')
+  expect(narrow).toContain('"key":"narrow-stop"')
+  expect(narrow).not.toContain('0:00')
+  expect(narrow).not.toContain('"key":"narrow-faster"')
 })
 
 test('a code block under the list item being read stays one block', async () => {

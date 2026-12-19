@@ -122,7 +122,7 @@ const defaults = (): ReadAlongSettings => ({
 const hadMessagePlace = () => /(^|[+,\s])message($|[+,\s])/i.test(str('player', 'band'))
 const buttons = (surface: RenderSurface = 'terminal') => {
   const chosen = str('buttons', 'hover')
-  if (hadMessagePlace() && chosen !== 'off') return 'always'
+  if (hadMessagePlace()) return 'always'
   return surface === 'mobile' && (chosen === 'hover' || chosen === 'glyph') ? 'always' : chosen
 }
 /**
@@ -563,17 +563,28 @@ async function readLast($: $) {
 }
 
 /** The voice button: the next voice in the main list. */
+/** Takes the main voice after the one in force, worked out when the press lands. */
 async function nextVoice($: $) {
-  const s = await settings($)
   const list = favourites().main ?? ['auto']
-  const at = list.indexOf(s.voices.main ?? 'auto')
-  await setVoice($, 'main', list[(at + 1) % list.length] ?? 'auto')
+  await setVoice($, 'main', from => list[(list.indexOf(from) + 1) % list.length] ?? 'auto')
 }
 
-async function setVoice($: $, group: string, voice: string) {
+/** Sets a group's voice: a name, or the next from the one in force when the write lands. */
+async function setVoice($: $, group: string, to: string | ((from: string) => string)) {
+  const base = defaults()
+  let voice = 'auto'
   // Over the voices chosen in this session, not the defaults merged in: those
   // would be kept with the conversation and outrank a default saved later.
-  await update($, current, s => ({ ...(s ?? {}), voices: { ...(knownChoices(s, defaults()).voices ?? {}), [group]: voice } }), { lasts: 'transcript' })
+  await update(
+    $,
+    current,
+    s => {
+      const chosen = knownChoices(s, base).voices ?? {}
+      voice = typeof to === 'string' ? to : to(chosen[group] ?? base.voices[group] ?? 'auto')
+      return { ...(s ?? {}), voices: { ...chosen, [group]: voice } }
+    },
+    { lasts: 'transcript' },
+  )
   if (await read($, now)) await show($, await call($, '/set', { voices: { [group]: voice } }))
 }
 
@@ -1155,20 +1166,25 @@ const tintOver = (ground: number[], colour: number[], share: number) => {
  * sentence itself is still painted with the theme's name.
  */
 type Mode = 'dark' | 'light'
+/** `unknown`: a theme whose colours aren't in the table (`auto`, the ANSI ones), so nothing is worked out from them. */
+type ThemeMode = Mode | 'unknown'
 const THEME: Record<Mode, Record<string, string>> = {
   dark: { suggestion: '#b1b9f9', permission: '#b1b9f9', subtle: '#505050', claude: '#d77757', success: '#4eba65', error: '#ff6b80', warning: '#ffc107', text: '#ffffff', inverseText: '#000000', ground: '#1e1e1e' },
   light: { suggestion: '#4c4cee', permission: '#4c4cee', subtle: '#afafaf', claude: '#b24c33', success: '#197a3b', error: '#ab003f', warning: '#804c00', text: '#000000', inverseText: '#ffffff', ground: '#ffffff' },
 }
 /** The terminal's sixteen by name, near enough to work a tint out from. */
 const BASIC: Record<string, string> = { black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5', gray: '#808080', grey: '#808080' }
-/** A colour's value where it can be known: a hex colour, a theme colour in this mode, one of the terminal's by name. */
-const valueOf = (colour: string | undefined, mode: Mode) => {
+/** A colour's value where it can be known: a hex colour, a theme colour in a theme of the table, one of the terminal's by name. */
+const valueOf = (colour: string | undefined, mode: ThemeMode) => {
   const name = (colour ?? '').trim()
   const bare = name.toLowerCase().replace(/^ansi:/, '')
-  return rgbOf(name) ?? (hasOwn(THEME[mode], name) ? rgbOf(THEME[mode][name] ?? '') : undefined) ?? (hasOwn(BASIC, bare) ? rgbOf(BASIC[bare] ?? '') : undefined)
+  const theme = mode === 'unknown' ? {} : THEME[mode]
+  return rgbOf(name) ?? (hasOwn(theme, name) ? rgbOf(theme[name] ?? '') : undefined) ?? (hasOwn(BASIC, bare) ? rgbOf(BASIC[bare] ?? '') : undefined)
 }
-/** Whether the theme is a light one; `dark` until the settings say (see `loadMode`). */
-let themeMode: Mode = 'dark'
+/** The theme in force as the table knows it; `dark` until the settings say (see `loadMode`). */
+let themeMode: ThemeMode = 'dark'
+/** What a drawing laid over text fills itself with, so the text under it doesn't show through. */
+const overlayGround = () => (themeMode === 'light' ? 'white' : 'black')
 
 /**
  * A colour setting read: a name from COLOURS, or a colour of one's own, a
@@ -1230,7 +1246,7 @@ const TINT = 0.38
  * whichever reads better. A colour whose value can't be known (a name the
  * terminal alone resolves) leaves the plain block: the colour as it is.
  */
-export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string, mode: Mode = 'dark', shade: Shade = 'auto'): Paint | undefined {
+export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string, mode: ThemeMode = 'dark', shade: Shade = 'auto'): Paint | undefined {
   if (mark === 'off') return undefined
   const sentence = sentencePaint(style, colour)
   if (mark === 'underline' && style !== 'underline') return { ...sentence, underline: true }
@@ -1247,11 +1263,18 @@ export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string,
   }
   const { gradient: _g, isTextGradient: _t, color: _c, ...marks } = sentence // the sentence's underline or bold stays on the word
   const own = c.stops.length > 1 ? rgbOf(gradientAt(c.stops, 0.5)) : valueOf(c.stops[0], mode)
-  const behind = rgbOf(THEME[mode][style === 'reverse' ? 'text' : 'ground'] ?? '')
+  const behind = mode === 'unknown' ? undefined : rgbOf(THEME[mode][style === 'reverse' ? 'text' : 'ground'] ?? '')
   if (!own || !behind) return backgroundOf(c)
   // Reversed, the sentence is on the terminal's own text colour, which may be greyer than the theme's: more of the colour there.
   const tint = toLab(tintOver(behind, own, style === 'reverse' ? 2 * TINT : TINT))
-  const block = fromLab([Math.max(0, Math.min(1, tint[0] + (shade === 'lighter' ? LIFT : shade === 'darker' ? -LIFT : 0))), tint[1], tint[2]])
+  const shaded = tint[0] + (shade === 'lighter' ? LIFT : shade === 'darker' ? -LIFT : 0)
+  let block = fromLab([Math.max(0, Math.min(1, shaded)), tint[1], tint[2]])
+  // A colour close to what is behind it (plain text, reversed) tints nothing: it steps away until it is seen.
+  const away = toLab(behind)[0] >= 0.5 ? -1 : 1
+  for (const times of [1, 1.5, 2, 3]) {
+    if (contrast(block, behind) >= SEEN) break
+    block = fromLab([Math.max(0, Math.min(1, shaded + away * LIFT * times)), tint[1], tint[2]])
+  }
   const { inverse: _i, ...kept } = marks
   // A mid-tone reads poorly under dark and light text alike: it moves off the text's lightness until the text reads.
   const text = rgbOf(textFor(block)) ?? [0, 0, 0]
@@ -1283,7 +1306,7 @@ export function gradientAt(stops: string[], t: number): string {
 }
 
 /** The Paint as Text props at `t` along the sentence, 0 to 1. */
-export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, lift, ...rest }: Paint, t: number, mode: Mode = themeMode) => {
+export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, lift, ...rest }: Paint, t: number, mode: ThemeMode = themeMode) => {
   if (!gradient) return rest
   const at = gradientAt(gradient, t)
   if (isTextGradient) return { ...rest, color: at }
@@ -1859,6 +1882,26 @@ function markdownBlock(ui: Ui, text: string, look: ReadLook, room: number): Rend
  */
 type MessageExtras = { below: RenderElement | null; gutter: RenderElement | null; overlay: RenderElement | null }
 
+/** The speed's buttons, keyed after `prefix`, with its figure between them where one is given. */
+function speedButtons($: $, { Box, Text, Button }: Ui, prefix: string, figure?: string): RenderElement[] {
+  return [
+    <Button key={`${prefix}slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />,
+    ...(figure
+      ? [
+          <Box flexShrink={0}>
+            <Text dimColor>{figure}</Text>
+          </Box>,
+        ]
+      : []),
+    <Button key={`${prefix}faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />,
+  ]
+}
+
+/** Cells a row of parts takes, one between each. */
+const widthOf = (parts: number[]) => parts.reduce((sum, n) => sum + n, 0) + Math.max(0, parts.length - 1)
+/** A button's cells: `[ label ]`. */
+const buttonWidth = (label: string) => graphemes(label).length + 4
+
 /** The main voice as heard: the one chosen, or what `auto` picks on this machine. */
 async function mainVoice($: $, s: ReadAlongSettings) {
   const chosen = s.voices.main ?? 'auto'
@@ -1874,47 +1917,55 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   const status = isThis ? await read($, now) : null // only the message being read follows the clock
   const isPlaying = status !== null && (status.state === 'playing' || status.state === 'loading')
   const form = buttons(e.surface)
+  const voice = voiceName(await mainVoice($, s))
+  const figure = `${s.speed}×`
+  const time = status !== null ? `${icon(stateOf(status))} ${clock(status.position)}/${clock(status.total)}` : ''
+
+  // At the corner the buttons have no row of their own to wrap into: where
+  // the column is short of room they give up the time, then the speed, then
+  // the voice, so play and stop stay in sight. The phone's row has its own room.
+  const isCorner = e.surface !== 'mobile'
+  const room = (e.viewport?.columns ?? 80) - 2
+  const core = [btn('play'), btn('restart'), ...(isThis ? [btn('stop')] : [])].map(buttonWidth)
+  let hasTime = time !== ''
+  let hasSpeed = true
+  let hasVoice = true
+  const need = () => widthOf([...(hasTime ? [graphemes(time).length] : []), ...core, ...(hasSpeed ? [5, figure.length, 5] : []), ...(hasVoice ? [buttonWidth(voice)] : [])])
+  if (isCorner) {
+    if (need() > room) hasTime = false
+    if (need() > room) hasSpeed = false
+    if (need() > room) hasVoice = false
+  }
 
   const controls = (
     <Box key={`${id}-controls`} columnGap={1} flexWrap="nowrap" flexShrink={0}>
       <Button key={`${id}-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
       <Button key={`${id}-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
       {isThis ? [<Button key={`${id}-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
-      <Button key={`${id}-slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />
-      <Box flexShrink={0}>
-        <Text dimColor>{s.speed}×</Text>
-      </Box>
-      <Button key={`${id}-faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />
-      <Button key={`${id}-voice`} label={voiceName(await mainVoice($, s))} onPress={() => nextVoice($)} />
+      {hasSpeed ? speedButtons($, $.ui.resolve(e), `${id}-`, figure) : []}
+      {hasVoice ? [<Button key={`${id}-voice`} label={voice} onPress={() => nextVoice($)} />] : []}
     </Box>
   )
 
   // `always`: the buttons stay at the message's top-right corner, where
   // `hover` shows them, with the read's time on the message being read. A
   // reply starts with a blank line, which is where they sit. The phone lays
-  // nothing over a message, so there they are a row under it, and the copies
-  // that would show on hover are left out: a surface finds a button by its
-  // key, and refuses a press on one drawn twice.
-  const isTop = form === 'always' && e.surface !== 'mobile'
-  const isUnder = e.surface === 'mobile' && (form === 'always' || status !== null)
+  // nothing over a message (its `buttons` is `always` or `off`), so there
+  // they are a row under it.
+  const isTop = form === 'always' && isCorner
+  const isUnder = !isCorner && (form === 'always' || status !== null)
 
   // `hover`: the buttons over that corner while the pointer is anywhere on
   // the message. They can flash as messages scroll under a resting pointer;
   // `glyph` avoids that by hovering an icon alone.
   const overlay =
-    form === 'hover' && !isUnder ? (
-      <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
+    form === 'hover' ? (
+      <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor={overlayGround()}>
         {controls}
       </Box>
     ) : isTop ? (
-      <Box position="absolute" top={0} right={0} columnGap={1} flexWrap="nowrap" backgroundColor="black">
-        {status !== null
-          ? [
-              <Text color="cyan">
-                {icon(stateOf(status))} {clock(status.position)}/{clock(status.total)}
-              </Text>,
-            ]
-          : []}
+      <Box position="absolute" top={0} right={0} columnGap={1} flexWrap="nowrap" backgroundColor={overlayGround()}>
+        {hasTime ? [<Text color="cyan">{time}</Text>] : []}
         {controls}
       </Box>
     ) : null
@@ -1926,20 +1977,15 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
         <Text color={isThis ? 'cyan' : 'magenta'} weight="bold">
           {` ${icon('idle')} `}
         </Text>
-        {isUnder
-          ? []
-          : [
-              <Box position="absolute" top={0} right={3} display="none" hover={{ display: 'flex' }} backgroundColor="black">
-                {controls}
-              </Box>,
-            ]}
+        <Box position="absolute" top={0} right={3} display="none" hover={{ display: 'flex' }} backgroundColor={overlayGround()}>
+          {controls}
+        </Box>
       </Box>
     ) : null
 
   if (status !== null && isUnder) {
     // The phone's row: the buttons keep their width; the bar takes what the
     // column leaves, and goes where that is under four cells, so the row never wraps.
-    const voice = voiceName(await mainVoice($, s))
     const taken = 13 + 6 * 6 + `${s.speed}×`.length + voice.length + 4
     const width = Math.min(24, (e.viewport?.columns ?? 80) - taken - 2)
     const fraction = status.total ? (status.position ?? 0) / status.total : 0
@@ -2001,53 +2047,46 @@ async function drawMessage($: $, e: MessageEvent, raw: string, key: string, lead
 }
 
 /**
- * The player's row, above the prompt or under it: idle, the voice, the speed
- * and what starts a read or opens the settings; while a read plays, its
- * progress and controls. `id` sets the row's buttons apart from the other
- * row's (a surface refuses a press on a key drawn twice); the hotkeys go to
- * one row only.
+ * The player's row above the prompt: idle, the voice, the speed and what
+ * starts a read or opens the settings; while a read plays, its progress and
+ * controls. Its buttons carry the hotkeys.
  */
 // Indented one column with two spaces after the icon, as token-weather's line
 // is, so the two rows' icons and first words line up.
-async function playerRow($: $, e: RenderInput<'AbovePrompt'>, { id, hasKeys, cols }: { id: string; hasKeys: boolean; cols: number }): Promise<RenderElement> {
-  const { Box, Text, Button } = $.ui.resolve(e)
+async function playerRow($: $, e: RenderInput<'AbovePrompt'>, cols: number): Promise<RenderElement> {
+  const ui = $.ui.resolve(e)
+  const { Box, Text, Button } = ui
   const status = await read($, now)
   const s = await settings($)
-  const key = (hotkey: string) => (hasKeys ? { hotkey } : {})
   const figure = `${status?.speed ?? s.speed}×`
-  /** The speed's buttons, with its figure between them where the row has room for it. */
-  const speed = (hasFigure: boolean) => [
-    <Button key={`${id}slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />,
-    ...(hasFigure
-      ? [
-          <Box flexShrink={0}>
-            <Text dimColor>{figure}</Text>
-          </Box>,
-        ]
-      : []),
-    <Button key={`${id}faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />,
-  ]
 
   if (status === null) {
     const voice = voiceName(await mainVoice($, s))
     const auto = s.autoReadReplies === 'off' && !s.autoReadMine ? 'auto-read off' : `auto-read ${[s.autoReadReplies !== 'off' ? `replies (${s.autoReadReplies})` : '', s.autoReadMine ? 'mine' : ''].filter(Boolean).join(' + ')}`
-    // The note on auto-read is the first to go where the row is short of room.
-    const hasNote = cols >= 1 + 3 + voice.length + 16 + auto.length + 32
+    // A row that wraps pushes the transcript: where it is short of room the
+    // note on auto-read goes first, then the speed's figure, then its buttons.
+    let hasNote = true
+    let hasFigure = true
+    let hasSpeed = true
+    const need = () => 2 + widthOf([1, voice.length, ...(hasSpeed ? [5, ...(hasFigure ? [figure.length] : []), 5] : []), ...(hasNote ? [auto.length] : []), buttonWidth('▶ last reply'), buttonWidth('settings')])
+    if (need() > cols) hasNote = false
+    if (need() > cols) hasFigure = false
+    if (need() > cols) hasSpeed = false
     return (
       <Box columnGap={1} flexWrap="nowrap" paddingX={1}>
         <Text color="magenta" weight="bold">
           {icon('idle')}
           {' '}
         </Text>
-        <Button key={`${id}voice`} plain label={voice} onPress={() => nextVoice($)}>
-          <Text color="magenta" weight="bold">
+        <Button key="voice" plain label={voice} onPress={() => nextVoice($)}>
+          <Text color="magenta" weight="bold" wrap="truncate-end">
             {voice}
           </Text>
         </Button>
-        {speed(true)}
+        {hasSpeed ? speedButtons($, ui, '', hasFigure ? figure : undefined) : []}
         {hasNote ? [<Text dimColor wrap="truncate-end">{auto}</Text>] : []}
-        <Button key={`${id}last`} {...key('r')} label="▶ last reply" onPress={() => readLast($)} />
-        <Button key={`${id}settings`} {...key('o')} label="settings" onPress={() => openPane($)} />
+        <Button key="last" hotkey="r" label="▶ last reply" onPress={() => readLast($)} />
+        <Button key="settings" hotkey="o" label="settings" onPress={() => openPane($)} />
       </Box>
     )
   }
@@ -2071,7 +2110,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>, { id, hasKeys, col
         {icon(stateOf(status))}
         {'  '}
       </Text>
-      <Button key={`${id}voice`} plain label={voice} onPress={() => nextVoice($)}>
+      <Button key="voice" plain label={voice} onPress={() => nextVoice($)}>
         <Text color="cyan" weight="bold">
           {voice}
         </Text>
@@ -2084,11 +2123,11 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>, { id, hasKeys, col
             {queued}
           </Text>
         </Text>
-        <Button key={`${id}toggle`} {...key('p')} label={isPaused ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
-        <Button key={`${id}stop`} {...key('s')} label={btn('stop')} onPress={() => control($, 'stop')} />
-        <Button key={`${id}back`} {...key('b')} label={btn('back')} onPress={() => control($, 'back')} />
-        <Button key={`${id}forward`} {...key('n')} label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
-        {speed(hasFigure)}
+        <Button key="toggle" hotkey="p" label={isPaused ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
+        <Button key="stop" hotkey="s" label={btn('stop')} onPress={() => control($, 'stop')} />
+        <Button key="back" hotkey="b" label={btn('back')} onPress={() => control($, 'back')} />
+        <Button key="forward" hotkey="n" label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
+        {speedButtons($, ui, '', hasFigure ? figure : undefined)}
       </Box>
     </Box>
   )
@@ -2099,50 +2138,77 @@ const autoNote = (s: ReadAlongSettings) => (s.autoReadReplies === 'off' ? (s.aut
 const AUTO_NEXT: Record<string, string> = { off: 'final', final: 'all', all: 'off' }
 /** Takes the next of auto-read's off, final and all, worked out when the press lands. */
 async function nextAuto($: $) {
-  const s = await settings($)
-  await setSettings($, { autoReadReplies: AUTO_NEXT[s.autoReadReplies] ?? 'off' })
+  const base = defaults()
+  await update($, current, s => ({ ...(s ?? {}), autoReadReplies: AUTO_NEXT[knownChoices(s, base).autoReadReplies ?? base.autoReadReplies] ?? 'off' }), { lasts: 'transcript' })
 }
 /** The settings' glyph: a cog. */
 const COG = { nerd: '\u{F0493}', text: '⚙' } as const
+/**
+ * Cells of the conversation's column the hint line keeps for itself (its
+ * hint and pills); the player at its end takes no more than the rest.
+ */
+const HINT_ROOM = 24
 
 /**
  * The player at the right end of the line under the prompt, kept short:
- * the footer's own mode labels first, then, idle, the voice (a press takes
- * the next), the speed, auto-read (a press takes the next of off, final and
- * all), play last reply and the settings; while a read plays, its time and
- * its controls. The line is shared with the hint and its pills, so there is
- * no bar and no word where a glyph will do.
+ * the footer's own mode labels first (another mod's there too), then, idle,
+ * the voice (a press takes the next), the speed, auto-read (a press takes
+ * the next of off, final and all), play last reply and the settings; while
+ * a read plays, its time and its controls. The line is shared with the hint
+ * and its pills, so there is no bar and no word where a glyph will do, and
+ * where it is short of room auto-read goes first, then the speed's figure,
+ * then its buttons.
  */
-async function compactPlayer($: $, e: RenderInput<'SessionMode'>): Promise<RenderElement> {
-  const { Box, Text, Button } = $.ui.resolve(e)
+async function compactPlayer($: $, e: RenderInput<'SessionMode'>, next: (e: RenderInput<'SessionMode'>) => Promise<RenderElement>): Promise<RenderElement> {
+  const ui = $.ui.resolve(e)
+  const { Box, Text, Button } = ui
   const status = await read($, now)
   const s = await settings($)
   const hasKeys = !shows('band') || hidesBand()
   const key = (hotkey: string) => (hasKeys ? { hotkey } : {})
-  const modes = e.props.modes.length ? [<Text dimColor>{e.props.modes.join(' & ')} ·</Text>] : []
-  const speed = [
-    <Button key="hint-slower" label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />,
-    <Box flexShrink={0}>
-      <Text dimColor>{status?.speed ?? s.speed}×</Text>
-    </Box>,
-    <Button key="hint-faster" label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />,
-  ]
+  const labels = e.props.modes.join(' & ')
+  const modes = [await next(e), ...(labels ? [<Text dimColor>·</Text>] : [])]
+  const figure = `${status?.speed ?? s.speed}×`
+  const voice = voiceName(await mainVoice($, s))
+  const room = (e.viewport?.columns ?? 80) - HINT_ROOM
   const cog = <Button key="hint-settings" {...key('o')} label={COG[icons()]} onPress={() => openPane($)} />
 
+  let hasAuto = status === null
+  let hasFigure = true
+  let hasSpeed = true
+  const time = status !== null ? `${icon(stateOf(status))} ${clock(status.position)}/${clock(status.total)}` : ''
+  const ahead = labels ? [graphemes(labels).length + 2] : []
+  const need = () =>
+    widthOf([
+      ...ahead,
+      ...(status === null ? [2 + voice.length] : [graphemes(time).length, 5, 5, 5, 5]),
+      ...(hasSpeed ? [5, ...(hasFigure ? [figure.length] : []), 5] : []),
+      ...(hasAuto ? [2 + autoNote(s).length] : []),
+      ...(status === null ? [5] : []),
+      5,
+    ])
+  if (need() > room) hasAuto = false
+  if (need() > room) hasFigure = false
+  if (need() > room) hasSpeed = false
+  const speed = hasSpeed ? speedButtons($, ui, 'hint-', hasFigure ? figure : undefined) : []
+
   if (status === null) {
-    const voice = voiceName(await mainVoice($, s))
     return (
       <Box columnGap={1} flexWrap="nowrap">
         {modes}
         <Button key="hint-voice" plain label={voice} onPress={() => nextVoice($)}>
-          <Text color="magenta">
+          <Text color="magenta" wrap="truncate-end">
             {icon('idle')} {voice}
           </Text>
         </Button>
         {speed}
-        <Button key="hint-auto" plain label={`auto-read ${autoNote(s)}`} onPress={() => nextAuto($)}>
-          <Text dimColor>⟳ {autoNote(s)}</Text>
-        </Button>
+        {hasAuto
+          ? [
+              <Button key="hint-auto" plain label={`auto-read ${autoNote(s)}`} onPress={() => nextAuto($)}>
+                <Text dimColor>⟳ {autoNote(s)}</Text>
+              </Button>,
+            ]
+          : []}
         <Button key="hint-last" {...key('r')} label={btn('play')} onPress={() => readLast($)} />
         {cog}
       </Box>
@@ -2151,9 +2217,7 @@ async function compactPlayer($: $, e: RenderInput<'SessionMode'>): Promise<Rende
   return (
     <Box columnGap={1} flexWrap="nowrap">
       {modes}
-      <Text color="cyan">
-        {icon(stateOf(status))} {clock(status.position)}/{clock(status.total)}
-      </Text>
+      <Text color="cyan">{time}</Text>
       <Button key="hint-toggle" {...key('p')} label={status.state === 'paused' ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
       <Button key="hint-stop" {...key('s')} label={btn('stop')} onPress={() => control($, 'stop')} />
       <Button key="hint-back" {...key('b')} label={btn('back')} onPress={() => control($, 'back')} />
@@ -2345,7 +2409,7 @@ export const register: Register = (on, options) => {
     await read($, bandCheck) // so the band check redraws this, and only this and the hint line
     if (e.surface === 'terminal') band.sawBand = true
     if (e.props.hasSurvey || !shows('band')) return next(e)
-    return playerRow($, e, { id: '', hasKeys: true, cols: e.props.bodyColumns ?? e.viewport?.columns ?? 80 })
+    return playerRow($, e, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
@@ -2364,7 +2428,7 @@ export const register: Register = (on, options) => {
     saw(e)
     await read($, bandCheck)
     if (!shows('hint') && !hidesBand()) return next(e)
-    return compactPlayer($, e)
+    return compactPlayer($, e, next)
   }).catch(($, e, next) => next(e))
 
   // /read-along with no arguments: the settings, one place for all of them.
@@ -2504,16 +2568,20 @@ async function rememberOwn($: $, colour: string) {
   }
 }
 
+/** The themes whose colours the table holds, near enough: the daltonized ones change a few accents, not the ground. */
+const KNOWN_THEMES: Record<string, Mode> = { dark: 'dark', 'dark-daltonized': 'dark', light: 'light', 'light-daltonized': 'light' }
+
 /**
- * Learns whether the theme is a light one (its name says: `light`,
- * `light-daltonized`), for the word's block: when the session starts and
- * each time the settings open.
+ * Learns the theme, for the word's block: when the session starts and each
+ * time the settings open. One the table doesn't hold (`auto`, which follows
+ * the terminal, and the ANSI themes, which draw the terminal's own colours)
+ * is `unknown`, and the block falls back to what needs no colour worked out.
  */
 async function loadMode($: $) {
   try {
     const theme = (await $.config.list()).find(row => row.key === 'theme')
-    const mode: Mode = String(theme?.value ?? '').toLowerCase().includes('light') ? 'light' : 'dark'
-    themeMode = mode
+    const name = String(theme?.value ?? 'dark').toLowerCase()
+    themeMode = hasOwn(KNOWN_THEMES, name) ? (KNOWN_THEMES[name] ?? 'dark') : 'unknown'
   } catch {
     // a dark theme is assumed
   }
@@ -2600,6 +2668,12 @@ const TABS = [
   ['player', 'Player'],
 ] as const
 
+/** Shows a tab; a reset question asked on another tab is dropped. Each write only where the value changes. */
+async function openTab($: $, id: (typeof TABS)[number][0]) {
+  if ((await read($, paneTab)) !== id) await update($, paneTab, () => id)
+  if (await read($, confirmReset)) await update($, confirmReset, () => false)
+}
+
 /** The player's places as the pane names them, and what turning each on says. */
 const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under prompt' }
 const PLACE_SAYS: Record<Place, string> = {
@@ -2609,21 +2683,21 @@ const PLACE_SAYS: Record<Place, string> = {
 
 /**
  * Turns one of the player's places on or off, the other as it is. A setting
- * that still names `message` loses that word here, so the row under every
- * message it stood for is kept as the message buttons' `always`.
+ * that still names `message` loses that word here, its buttons kept as the
+ * message buttons' `always`.
  */
 async function setPlace($: $, place: Place, isOn: boolean) {
   const next = PLACES.filter(p => (p === place ? isOn : shows(p)))
-  const isMoved = hadMessagePlace() && str('buttons', 'hover') !== 'off'
+  // The buttons first: should that save be refused, `message` stays named and the buttons with it.
+  if (hadMessagePlace() && !(await setOption($, 'buttons', 'always'))) return
   if (!(await setOption($, 'player', next.join('+') || 'none'))) return
-  if (isMoved) await setOption($, 'buttons', 'always')
   if (isOn) $.ui.toast(`Read-along player: ${PLACE_SAYS[place]}.`)
 }
 
 /** Sets the message buttons' form; a `player` setting that still names `message` would keep them a row, so it loses the word. */
 async function setButtons($: $, form: string) {
-  if (hadMessagePlace() && !(await setOption($, 'player', places().join('+') || 'none'))) return
-  await setOption($, 'buttons', form)
+  if (!(await setOption($, 'buttons', form))) return
+  if (hadMessagePlace()) await setOption($, 'player', places().join('+') || 'none')
 }
 
 /** Opens the settings, the theme read again first: it may have changed since the session started. */
@@ -2820,7 +2894,7 @@ async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement
     <Box flexDirection="column" rowGap={1}>
       <Box columnGap={1} flexWrap="wrap">
         {TABS.map(([id, label]) => (
-          <Button key={`tab-${id}`} label={label} variant={tab === id ? 'primary' : undefined} onPress={() => update($, paneTab, () => id)} />
+          <Button key={`tab-${id}`} label={label} variant={tab === id ? 'primary' : undefined} onPress={() => openTab($, id)} />
         ))}
         <Button key="help" label={isHelp ? 'hide help' : '?'} onPress={() => update($, paneHelp, on => !on)} />
       </Box>

@@ -185,9 +185,11 @@ repository and run `claude plugin validate .` in it.
   while a question, menu or dialog of Claude Code's own is open).
 - **`/read-along`** opens the settings, in four tabs: Voice (a voice per
   language, speed, volume), Auto-read, Look (the highlight) and Player
-  (where the player shows). `?` shows a line of help under each setting. Changes last for the conversation (a
-  resume or a compaction keeps them); **save as defaults** keeps them for new
-  ones.
+  (where the player shows). `?` shows a line of help under each setting.
+  Voice and Auto-read changes last for the conversation (a resume or a
+  compaction keeps them); **save as defaults** keeps them for new ones.
+  Look and Player changes, and `/read-along highlight`, are saved as your
+  defaults at once.
 
 | Command | |
 |---|---|
