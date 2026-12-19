@@ -145,10 +145,12 @@ that have one.
       release date in the changelog's heading when it lands on `main`.
 - [x] Tag the released 0.9.2 commit `read-along--v0.9.2` (local, 2026-12-19;
       push it with the release), so Claude Code older than 2.1.339 keeps 0.9.2.
-- [ ] Tag the release commit on `main` `read-along--v0.10.0` (and `v0.10.0`).
-- [ ] `docs/index.html`: the minimum version (it says 2.1.287), the hotkeys,
-      the highlight looks.
-- [ ] An icon: `plugin/.claude-plugin/icon.png`, square, 512 to 2048 px.
+- [ ] Tag the release commit on `main` `read-along--v0.10.0` (and `v0.10.0`),
+      and push `read-along--v0.9.2` with the merge (Yotam's call, 2026-12-19).
+- [x] `docs/index.html`: the minimum version, the hotkeys, the highlight
+      looks, the permission notice (2026-12-19).
+- [x] An icon: `plugin/.claude-plugin/icon.png`, 1024 px, drawn by
+      `tools/make_icon.py` (2026-12-19).
 
 ## Before 1.0.0
 
