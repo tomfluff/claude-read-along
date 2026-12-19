@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## 0.10.0 (2026-12-19)
 
 - Needs Claude Code 2.1.339 or later (it was 2.1.287): read-along now uses
   what that version draws and hears (text weight, values kept with the
