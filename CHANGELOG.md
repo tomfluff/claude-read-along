@@ -34,7 +34,8 @@
   (Japanese, Chinese, Thai) needs a voice that reports its words.
   The block is a shade of the sentence's own colour, a step lighter or
   darker with the text still easy to read, where it used to swap the text's
-  colour and the background's.
+  colour and the background's. `auto` works the shade out; `lighter` and
+  `darker` set it yourself where that looks wrong on your terminal or theme.
 - Two more settings for the read: mark the line with a bar in the margin or
   a frame, and dim the rest of the message.
 - The settings pane has three tabs, Voice, Auto-read and Look, with each

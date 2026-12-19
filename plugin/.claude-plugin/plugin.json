@@ -110,6 +110,17 @@
         "block"
       ]
     },
+    "highlightWordShade": {
+      "type": "string",
+      "title": "Shade of the word's block",
+      "description": "With the word marked by a block: auto works the shade out from your highlight colour and theme; lighter or darker sets which way it steps from the sentence's colour, for a terminal or theme where auto looks wrong. The text on the block stays readable either way.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "lighter",
+        "darker"
+      ]
+    },
     "highlightMark": {
       "type": "string",
       "title": "Mark the line being read",

@@ -201,6 +201,26 @@ test('the word being heard always shows inside its sentence', async () => {
           }
         }
       }
+  // The shade is the person's to set where what was worked out looks wrong: it steps their way, and the text still reads.
+  const lightness = (hex: string) => [1, 3, 5].reduce((n, k) => n + parseInt(hex.slice(k, k + 2), 16), 0)
+  for (const colour of ['#7d1010/#ffffff', 'marker', 'accent', 'soft', '#808080']) {
+    const base = lightness(colour === '#7d1010/#ffffff' ? '#7d1010' : colour === 'marker' ? '#ffe066' : colour === 'accent' ? '#b1b9f9' : colour === 'soft' ? '#505050' : colour)
+    for (const shade of ['lighter', 'darker'] as const) {
+      const block = wordPaint('block', 'background', colour, 'dark', shade)!
+      // A colour with no room that way (lighter than a marker's yellow) is as worked out instead.
+      if (JSON.stringify(block) !== JSON.stringify(wordPaint('block', 'background', colour))) expect(lightness(block.backgroundColor ?? '') > base).toBe(shade === 'lighter')
+      expect(ratio(block.backgroundColor ?? '', block.color ?? '')).toBeGreaterThanOrEqual(4.5)
+    }
+  }
+  expect(wordPaint('block', 'background', '#7d1010/#ffffff', 'dark', 'darker')).not.toEqual(wordPaint('block', 'background', '#7d1010/#ffffff'))
+  expect(wordPaint('block', 'background', '#ffffff', 'dark', 'lighter')).toEqual(wordPaint('block', 'background', '#ffffff')) // no room that way: as worked out
+  for (const style of ['underline', 'reverse', 'none'] as const) {
+    const [lighter, darker] = (['lighter', 'darker'] as const).map(shade => wordPaint('block', style, 'accent', 'dark', shade)!)
+    expect(lightness(lighter?.backgroundColor ?? '')).toBeGreaterThan(lightness(darker?.backgroundColor ?? ''))
+    for (const block of [lighter, darker]) expect(ratio(block?.backgroundColor ?? '', block?.color ?? '')).toBeGreaterThanOrEqual(4.5)
+  }
+  const along = wordPaint('block', 'background', 'sunset', 'dark', 'darker')!
+  expect(lightness(paintAt(along, 0.5).backgroundColor ?? '')).toBeLessThan(lightness(paintAt(sentencePaint('background', 'sunset'), 0.5).backgroundColor ?? ''))
   // A theme colour is worked out from the theme in force: lighter text on a light theme's accent, darker on a dark one's.
   expect(wordPaint('block', 'background', 'accent', 'dark')).not.toEqual(wordPaint('block', 'background', 'accent', 'light'))
   // A colour only the terminal knows keeps the sentence's own, the word underlined and bold.
@@ -785,6 +805,8 @@ test('the settings show one tab at a time, and help only on asking', async ($, o
   // The player's choices say where it shows; what is saved at once needs no save button.
   for (const label of ['above prompt', 'under prompt', 'under message', 'above + message']) expect(look).toContain(`"label":"${label}"`)
   expect(look).not.toContain('"key":"save"')
+  // The block's shade is offered only where the word is a block.
+  expect(look).not.toContain('"key":"shade-auto"')
   await ui.press({ key: 'player-hint' })
   expect(toasts.at(-1)).toContain('under the prompt, while a read plays')
 })

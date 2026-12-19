@@ -226,6 +226,7 @@ All in `/config` under read-along.
 | Highlight style | `reverse` | How the sentence being read is marked: `background` (on the highlight colour), `underline` or `bold` (the text in that colour), `reverse` (swaps text and background colours, which works on any theme and takes no colour), or `none`. The settings pane shows each on a sample. |
 | Highlight colour | `accent` | The colour the style uses. `accent`, `soft`, `orange`, `green`, `red` and `plain` are your theme's colours; `marker` is a yellow highlighter; `sunset`, `ocean` and `aurora` are gradients. Or a colour of your own, typed in the settings pane or with `/read-along highlight`: `#7d1010`, `#7d1010/#ffffff` (the text's colour too), `#ff5f6d>#ffc371` (a gradient). The pane keeps your own colour on offer after you pick another. |
 | Mark the word being heard | off | `underline` or `bold` on top of the sentence's look, or `block`, the word on a shade of the sentence's colour. See [the word being heard](#the-word-being-heard). |
+| Shade of the word's block | `auto` | `auto` works the block's shade out; `lighter` or `darker` sets which way it steps from the sentence's colour, if `auto` looks wrong on your terminal or theme. |
 | Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
 | Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
@@ -275,7 +276,11 @@ lighter or darker, whichever keeps the text easy to read (a dark red turns a
 clearer red, a marker's yellow turns amber); the text keeps its colour. With
 the other styles it is the highlight colour laid thinly over the terminal's
 background. For a colour named after your theme, read-along works from the
-colours Claude Code's dark and light themes draw.
+colours Claude Code's dark and light themes draw, and it assumes a usual
+terminal background, since neither can be asked for. Where that guess looks
+wrong (another theme, an unusual background), set the block's shade to
+`lighter` or `darker` yourself, in the Look tab or in /config. A colour of
+your own in hex is always exact.
 
 Japanese, Chinese, Thai and other scripts written without spaces have no
 spaces to tell the words by: there the mark moves only with a voice that

@@ -963,8 +963,8 @@ export type Paint = {
   isTextGradient?: true
   /** A background gradient whose ends want different text: each character takes the one that reads on its own colour. */
   hasTextPerColour?: true
-  /** The word's block on a gradient: each character's colour a step from the sentence's (see `liftColour`). */
-  isLifted?: true
+  /** The word's block on a gradient: each character's colour a step from the sentence's (see `blockOn`). */
+  lift?: Shade
 }
 
 /**
@@ -1091,6 +1091,41 @@ export function liftColour(background: number[], text: number[]): [number, numbe
   return block
 }
 
+/** Which way the word's block steps from the sentence's colour (the `highlightWordShade` setting). */
+export const SHADES = ['auto', 'lighter', 'darker'] as const
+export type Shade = (typeof SHADES)[number]
+
+/** A block moved off its text's lightness, a little at a time, until the text reads on it. */
+const fitUnder = (block: number[], text: number[]): [number, number, number] => {
+  const [L, a, b] = toLab(block)
+  const away = toLab(text)[0] >= L ? -1 : 1
+  let fit = fromLab([L, a, b])
+  for (let k = 1; k <= 12 && contrast(fit, text) < READS; k++) fit = fromLab([Math.max(0, Math.min(1, L + away * 0.02 * k)), a, b])
+  return fit
+}
+
+/**
+ * The word's block on a sentence's background, and the text on it. `auto`
+ * works the direction out and keeps the text's colour (`liftColour`).
+ * `lighter` and `darker` are the person's own choice, for a terminal or a
+ * theme where what was worked out looks wrong: the step goes that way, and
+ * the text changes to dark or light if it would no longer read. A colour
+ * with no room that way (lighter than white) falls back to `auto`.
+ */
+export function blockOn(background: number[], text: number[], shade: Shade = 'auto'): { block: [number, number, number]; text: number[] } {
+  if (shade === 'auto') return { block: liftColour(background, text), text }
+  const [L, a, b] = toLab(background)
+  const dir = shade === 'lighter' ? 1 : -1
+  let block = background as [number, number, number]
+  for (const times of [1, 1.5, 2, 3]) {
+    block = fromLab([Math.max(0, Math.min(1, L + dir * LIFT * times)), a * 1.15, b * 1.15])
+    if (contrast(block, background) >= SEEN) break
+  }
+  if (contrast(block, background) < SEEN) return { block: liftColour(background, text), text }
+  const reads = contrast(block, text) >= READS ? text : (rgbOf(textFor(block)) ?? text)
+  return { block: fitUnder(block, reads), text: reads }
+}
+
 /** A colour laid thinly over a ground: `share` of the colour, mixed in OKLab. */
 const tintOver = (ground: number[], colour: number[], share: number) => {
   const g = toLab(ground)
@@ -1181,33 +1216,32 @@ const TINT = 0.38
  * whichever reads better. A colour whose value can't be known (a name the
  * terminal alone resolves) leaves the plain block: the colour as it is.
  */
-export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string, mode: Mode = 'dark'): Paint | undefined {
+export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string, mode: Mode = 'dark', shade: Shade = 'auto'): Paint | undefined {
   if (mark === 'off') return undefined
   const sentence = sentencePaint(style, colour)
   if (mark === 'underline' && style !== 'underline') return { ...sentence, underline: true }
   if (mark === 'bold' && style !== 'bold') return { ...sentence, weight: 'bold' }
   const c = parseColour(colour)
   if (style === 'background') {
-    if (sentence.gradient) return { ...sentence, isLifted: true }
+    if (sentence.gradient) return { ...sentence, lift: shade }
     const ground = valueOf(sentence.backgroundColor, mode)
     // Unknown: the sentence's own colours, the word underlined and bold in them.
     if (!ground) return { ...sentence, underline: true, weight: 'bold' }
     const text = valueOf(sentence.color, mode) ?? rgbOf(textFor(ground)) ?? [0, 0, 0]
-    return { backgroundColor: hexOf(liftColour(ground, text)), color: hexOf(text) }
+    const on = blockOn(ground, text, shade)
+    return { backgroundColor: hexOf(on.block), color: hexOf(on.text) }
   }
   const { gradient: _g, isTextGradient: _t, color: _c, ...marks } = sentence // the sentence's underline or bold stays on the word
   const own = c.stops.length > 1 ? rgbOf(gradientAt(c.stops, 0.5)) : valueOf(c.stops[0], mode)
   const behind = rgbOf(THEME[mode][style === 'reverse' ? 'text' : 'ground'] ?? '')
   if (!own || !behind) return backgroundOf(c)
   // Reversed, the sentence is on the terminal's own text colour, which may be greyer than the theme's: more of the colour there.
-  const block = tintOver(behind, own, style === 'reverse' ? 2 * TINT : TINT)
+  const tint = toLab(tintOver(behind, own, style === 'reverse' ? 2 * TINT : TINT))
+  const block = fromLab([Math.max(0, Math.min(1, tint[0] + (shade === 'lighter' ? LIFT : shade === 'darker' ? -LIFT : 0))), tint[1], tint[2]])
   const { inverse: _i, ...kept } = marks
   // A mid-tone reads poorly under dark and light text alike: it moves off the text's lightness until the text reads.
   const text = rgbOf(textFor(block)) ?? [0, 0, 0]
-  const [L, a, b] = toLab(block)
-  const away = toLab(text)[0] >= L ? -1 : 1
-  let fit = block
-  for (let k = 1; k <= 12 && contrast(fit, text) < READS; k++) fit = fromLab([Math.max(0, Math.min(1, L + away * 0.02 * k)), a, b])
+  const fit = fitUnder(block, text)
   return { ...kept, backgroundColor: hexOf(fit), color: hexOf(text) }
 }
 
@@ -1235,14 +1269,15 @@ export function gradientAt(stops: string[], t: number): string {
 }
 
 /** The Paint as Text props at `t` along the sentence, 0 to 1. */
-export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, isLifted, ...rest }: Paint, t: number, mode: Mode = themeMode) => {
+export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, lift, ...rest }: Paint, t: number, mode: Mode = themeMode) => {
   if (!gradient) return rest
   const at = gradientAt(gradient, t)
   if (isTextGradient) return { ...rest, color: at }
   const rgb = rgbOf(at)
-  if (isLifted && rgb) {
+  if (lift && rgb) {
     const text = (hasTextPerColour ? undefined : valueOf(rest.color, mode)) ?? rgbOf(textFor(rgb)) ?? [0, 0, 0]
-    return { ...rest, backgroundColor: hexOf(liftColour(rgb, text)), color: hexOf(text) }
+    const on = blockOn(rgb, text, lift)
+    return { ...rest, backgroundColor: hexOf(on.block), color: hexOf(on.text) }
   }
   return { ...rest, backgroundColor: at, ...(hasTextPerColour && rgb ? { color: textFor(rgb) } : {}) }
 }
@@ -1257,10 +1292,11 @@ export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, isLifted, 
 export type ReadLook = { paint: Paint; word?: Paint; accent: string; mark: 'none' | 'bar' | 'box'; dim: boolean }
 const chosenHighlight = () => highlightOf(str('highlight', 'reverse'), str('highlightColor', 'accent'))
 const wordMark = (): WordMark => WORD_MARKS.find(mark => mark === str('highlightWord', 'off')) ?? 'off'
+const wordShade = (): Shade => SHADES.find(shade => shade === str('highlightWordShade', 'auto')) ?? 'auto'
 const readLook = (): ReadLook => {
   const { style, colour } = chosenHighlight()
   const mark = str('highlightMark', 'none')
-  const word = wordPaint(wordMark(), style, colour, themeMode)
+  const word = wordPaint(wordMark(), style, colour, themeMode, wordShade())
   return {
     paint: sentencePaint(style, colour),
     ...(word ? { word } : {}),
@@ -2510,6 +2546,13 @@ async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<R
     ...help('own', 'A hex colour; after a slash, the colour of the text on it.'),
     row('word', 'Word', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />)),
     ...help('word', "The word being heard. block is a shade of the sentence's colour, picked to show without glare."),
+    // The block's shade matters only where the word is a block: chosen, or because the sentence carries the word's mark already.
+    ...(wordMark() === 'block' || (wordMark() !== 'off' && wordMark() === style)
+      ? [
+          row('shade', 'Block shade', SHADES.map(v => <Button key={`shade-${v}`} label={v} variant={pick(wordShade() === v)} onPress={() => setOption($, 'highlightWordShade', v)} />)),
+          ...help('shade', 'auto works the shade out from your colours and theme. If it looks wrong on your terminal, pick lighter or darker.'),
+        ]
+      : []),
     row('mark', 'Line', (['none', 'bar', 'box'] as const).map(v => <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => setOption($, 'highlightMark', v)} />)),
     ...help('mark', 'A bar beside the line being read, or a box around it.'),
     row('dim', 'Dim the rest', (['off', 'on'] as const).map(v => <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => setOption($, 'dimRest', v === 'on')} />)),
