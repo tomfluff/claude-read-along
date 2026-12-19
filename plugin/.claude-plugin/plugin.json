@@ -77,8 +77,20 @@
     "sayWaiting": {
       "type": "boolean",
       "title": "Say when Claude waits for your permission",
-      "description": "When a permission prompt opens, says which session asks and for what (\"read-along updates needs your permission to run a command: Delete the build output\"), after anything being read. Off by default; leave it off if another mod already alerts you.",
+      "description": "Says aloud when a permission prompt opens, after anything being read: by default which session asks and for what (\"read-along updates needs your permission to run a command: Delete the build output\"). Off by default; leave it off if another mod already alerts you.",
       "default": false
+    },
+    "sayWaitingSession": {
+      "type": "boolean",
+      "title": "Permission notice: say which session",
+      "description": "With the permission notice on, name the session as claude agents does (your /rename, else Claude Code's own name, else the project's folder). Off, the notice says \"Claude\".",
+      "default": true
+    },
+    "sayWaitingWhat": {
+      "type": "boolean",
+      "title": "Permission notice: say what it asks",
+      "description": "With the permission notice on, say what the prompt asks for: a command's description, a file's name, a web site. Off, it says only that Claude is waiting.",
+      "default": true
     },
     "readCode": {
       "type": "boolean",

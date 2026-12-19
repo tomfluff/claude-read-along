@@ -111,6 +111,8 @@ const defaults = (): ReadAlongSettings => ({
   readThinking: bool('readThinking', false),
   rewriteForSpeech: bool('rewriteForSpeech', false),
   sayWaiting: bool('sayWaiting', false),
+  sayWaitingSession: bool('sayWaitingSession', true),
+  sayWaitingWhat: bool('sayWaitingWhat', true),
 })
 /**
  * The message buttons' form on a surface (the `buttons` setting): `hover`
@@ -674,6 +676,8 @@ async function saveDefaults($: $) {
     ['readThinking', s.readThinking],
     ['rewriteForSpeech', s.rewriteForSpeech],
     ['sayWaiting', s.sayWaiting],
+    ['sayWaitingSession', s.sayWaitingSession],
+    ['sayWaitingWhat', s.sayWaitingWhat],
   ]
   const refused: string[] = []
   for (const [field, value] of fields) {
@@ -2439,7 +2443,8 @@ export const register: Register = (on, options) => {
   // for it already.
   on('session.state', async ($, e, next) => {
     const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
-    if (isAsking && !wasAsking && (await settings($)).sayWaiting) {
+    const s = await settings($)
+    if (isAsking && !wasAsking && s.sayWaiting) {
       waitingKey = `${WAITING}:${++waitingCount}`
       // The prompt's drawing says what it asks; it may come just before or
       // just after this, so the notice waits for it a moment.
@@ -2450,12 +2455,12 @@ export const register: Register = (on, options) => {
       askWait?.drop()
       askWait = { go, drop: () => ((isDue = false), timer?.cancel(), go()) }
       waitingNotice = (async () => {
-        const [name] = await Promise.all([sessionName($), drawn])
+        const [name] = await Promise.all([s.sayWaitingSession ? sessionName($) : '', drawn])
         timer?.cancel()
         if (!isDue) return
         const ask = lastAsk && !lastAsk.isUsed ? lastAsk : undefined
         if (ask) ask.isUsed = true
-        return speak($, waitingText(name, ask), waitingKey, 'notice', 'queue')
+        return speak($, waitingText(name, s.sayWaitingWhat ? ask : undefined), waitingKey, 'notice', 'queue')
       })()
     }
     // Answered: the prompt is over, so no later notice names it; a notice
@@ -2974,7 +2979,15 @@ function autoTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boo
     ...help('thinking', 'Read too, when replies are on all.'),
     row('mine', 'My messages', onOff('mine', s.autoReadMine, isOn => setSettings($, { autoReadMine: isOn }))),
     row('waiting', 'Permission asks', onOff('waiting', s.sayWaiting, isOn => setSettings($, { sayWaiting: isOn }))),
-    ...help('waiting', 'When Claude waits for your permission, says which session asks and for what.'),
+    ...help('waiting', 'Says aloud when Claude waits for your permission, after anything being read.'),
+    ...(s.sayWaiting
+      ? [
+          row('waiting-session', '  Which session', onOff('waiting-session', s.sayWaitingSession, isOn => setSettings($, { sayWaitingSession: isOn }))),
+          ...help('waiting-session', 'Names the session, as claude agents does: "read-along updates is waiting for your permission". Off: "Claude is waiting…".'),
+          row('waiting-what', '  What it asks', onOff('waiting-what', s.sayWaitingWhat, isOn => setSettings($, { sayWaitingWhat: isOn }))),
+          ...help('waiting-what', 'Says what the prompt asks for: "…needs your permission to run a command: Delete the build output". It can say a file\'s name or a web site aloud.'),
+        ]
+      : []),
     row('words', 'Numbers as words', onOff('words', s.rewriteForSpeech, isOn => setSettings($, { rewriteForSpeech: isOn }))),
     ...help('words', 'Claude Haiku is asked how to say each message\'s numbers, versions and symbols before it is read. That uses a little of your Claude usage and adds a second or two. The speech is still made on this machine.'),
   ]

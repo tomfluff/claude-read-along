@@ -1233,7 +1233,7 @@ test('this session\'s choices last with the conversation, only what changed', as
 })
 
 test('choices brought back from the transcript keep only known settings of the right type', async () => {
-  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false }
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true }
   expect(knownChoices({ speed: 1.5, volume: 'loud', voices: { main: 'kokoro:af_heart' }, evil: true }, base)).toEqual({ speed: 1.5, voices: { main: 'kokoro:af_heart' } })
   expect(knownChoices({ voices: { main: 3 } }, base)).toEqual({})
   expect(knownChoices(null, base)).toEqual({})
@@ -1241,7 +1241,7 @@ test('choices brought back from the transcript keep only known settings of the r
 })
 
 test('choices brought back from the transcript are in range, of the settings\' own values, and only for known voice groups', async () => {
-  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false }
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true }
   const edited = JSON.parse('{"speed":-3,"volume":5000,"duckOthers":"loud","autoReadReplies":"ALL","voices":["a"],"__proto__":{"x":1},"constructor":"y"}') as unknown
   expect(knownChoices(edited, base)).toEqual({})
   expect(knownChoices({ speed: 1e999 }, base)).toEqual({})
@@ -1314,10 +1314,14 @@ test('save as defaults saves every choice, sayWaiting too, and then lets go of t
   on('ui.toast', async () => ({ value: undefined }))
   mock.clock(on)
   const ui = await paneMount($, on, 'auto')
+  expect(await ui.find({ key: 'waiting-what-off' })).toBeUndefined() // its parts show once the notice is on
   await ui.press({ key: 'waiting-on' })
+  await ui.press({ key: 'waiting-what-off' })
   await ui.press({ key: 'save' })
   expect(sets['read-along.sayWaiting']).toBe(true)
-  expect(writes).toEqual([{ sayWaiting: true }, null]) // saved: the defaults now say it, so the session keeps nothing
+  expect(sets['read-along.sayWaitingSession']).toBe(true)
+  expect(sets['read-along.sayWaitingWhat']).toBe(false)
+  expect(writes.at(-1)).toBe(null) // saved: the defaults now say it, so the session keeps nothing
 })
 
 test('the mod runs the service from service/, and its command runs at once during a turn', async ($, on) => {
@@ -1401,6 +1405,21 @@ test('the notice says which session asks, and for what, whether the prompt is dr
     'my-project is waiting for your permission.',
   ])
 })
+
+for (const [session, what, heard] of [
+  [true, true, 'my-project needs your permission to edit app.ts.'],
+  [false, true, 'Claude needs your permission to edit app.ts.'],
+  [true, false, 'my-project is waiting for your permission.'],
+  [false, false, 'Claude is waiting for your permission.'],
+] as const) {
+  test(`the notice names the session (${session ? 'on' : 'off'}) and what it asks (${what ? 'on' : 'off'}) as set`, { options: { sayWaiting: true, sayWaitingSession: session, sayWaitingWhat: what } }, async ($, on) => {
+    const { said, ask, wait } = await waitingSession($, on)
+    await ask('t1', 'Edit', { file_path: '/home/me/my-project/app.ts' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await wait()
+    expect(said()).toEqual([heard])
+  })
+}
 
 test('only a permission prompt is said; it queues, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
   const { sent, wait } = await waitingSession($, on)

@@ -41,6 +41,10 @@ export type ReadAlongSettings = {
   rewriteForSpeech: boolean
   /** Say aloud when a permission prompt opens. */
   sayWaiting: boolean
+  /** In that notice, the session's name. */
+  sayWaitingSession: boolean
+  /** In that notice, what the prompt asks for. */
+  sayWaitingWhat: boolean
 }
 
 /** Which message is being read, and the sentence heard now. */

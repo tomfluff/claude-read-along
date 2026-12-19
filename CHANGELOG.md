@@ -76,7 +76,8 @@
   permission to run a command: Delete the build output". The session is
   named as `claude agents` names it (your /rename, else Claude Code's own
   name for it, else the project's folder), since every session shares the
-  one voice. If you answer before its turn comes, it
+  one voice. Each part has its own setting, both on, under Permission asks
+  in the Auto-read tab. If you answer before its turn comes, it
   is not said.
 - `/read-along stop`, `pause` and the rest run at once when typed while
   Claude is answering. What the command prints between turns stays out of
