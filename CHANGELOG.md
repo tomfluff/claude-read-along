@@ -83,6 +83,10 @@
 - `/read-along stop`, `pause` and the rest run at once when typed while
   Claude is answering. What the command prints between turns stays out of
   what Claude reads (but for `doctor` and `setup`).
+- A summary block (Claude Code's summing-up of Claude's text between tool
+  calls) has the message buttons too, and is highlighted while it is read.
+  Auto-read and play last reply read Claude's full text, which isn't on
+  screen there, so those reads leave it unmarked.
 - Fixed: two quick presses on faster, slower, the volume, the voice or
   auto-read counted once;
   with the player under the message and the hover buttons, a press was

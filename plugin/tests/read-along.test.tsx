@@ -596,6 +596,27 @@ for (const buttons of ['hover', 'always']) {
   })
 }
 
+test('a summary block, read as shown, is highlighted like any reply', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USER: 'tester' })
+  const summary = 'Checked the tests. All pass.'
+  on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    const status = e.url.endsWith('/status') ? { state: 'playing', key: messageKey('a', summary), label: 'reply', text: 'All pass.', word: null, sentence: 1, sentences: 2, queue: 0 } : { state: 'idle', queue: 0 }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(status) } }
+  })
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  on('session.start', async ($, e) => ({ cwd: e.cwd }))
+  on('command.register', async ($, e) => ({ value: { command: e.name } }))
+  on('ui.status', async () => ({ value: undefined }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3300)
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: summary, isFirstOfReply: true, isSummary: true }, viewport: { columns: 80, rows: 44, isFullscreen: true }, requestId: 'sum' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"inverse":true')
+  expect(drawn).toContain('"key":"sum-stop"') // and it has the message's buttons
+})
+
 test('a heading being read keeps its look: an h1 bold, italic and underlined', async ($, on) => {
   const drawn = await mountReading($, on, '# Setting up\n\nKokoro runs here.', 'Setting up', 'h1')
   expect(drawn).toContain('"weight":"bold","italic":true,"underline":true')

@@ -2499,7 +2499,8 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     saw(e)
-    if (e.props.isSummary || !e.props.text.trim()) return next(e)
+    // A summary block (Claude's text between tool calls, summed up) is read and marked as shown.
+    if (!e.props.text.trim()) return next(e)
     const key = messageKey('a', e.props.text)
     const inner = await drawMessage($, e, e.props.text, key, e.props.isFirstOfReply ? '● ' : '  ', ev => next(ev as typeof e))
     return wrap($, e, inner, await messageRow($, e, e.props.text, key, 'reply'))
