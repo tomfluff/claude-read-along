@@ -581,6 +581,21 @@ const mountReading = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>
   return JSON.stringify(await ui.drawn())
 }
 
+for (const buttons of ['hover', 'always']) {
+  test(`the ${buttons} buttons park on the message's first row in view`, { options: { buttons } }, async ($, on) => {
+    mock.clock(on)
+    mock.env(on, { USER: 'tester' })
+    on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }))
+    on('ui.render', () => ({ type: 'engine', ref: 0 }))
+    const draw = async (onScreen: { first: number; last: number; of: number } | null, id: string) =>
+      JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: { text: 'One. Two.', isFirstOfReply: true, onScreen }, viewport: { columns: 80, rows: 44, isFullscreen: true }, requestId: id })).drawn())
+    expect(await draw({ first: 7, last: 30, of: 40 }, 'scrolled')).toContain('"position":"absolute","top":7,"right":0') // the top scrolled away: the window's top
+    expect(await draw({ first: 0, last: 20, of: 40 }, 'whole')).toContain('"position":"absolute","top":0,"right":0') // its top in view
+    expect(await draw(null, 'away')).toContain('"position":"absolute","top":0,"right":0')
+  })
+}
+
 test('a heading being read keeps its look: an h1 bold, italic and underlined', async ($, on) => {
   const drawn = await mountReading($, on, '# Setting up\n\nKokoro runs here.', 'Setting up', 'h1')
   expect(drawn).toContain('"weight":"bold","italic":true,"underline":true')

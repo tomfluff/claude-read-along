@@ -2032,6 +2032,8 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // nothing over a message (its `buttons` is `always` or `off`), so there
   // they are a row under it.
   const isTop = form === 'always' && isCorner
+  // On the message's first row in view: its top while that shows, else the window's.
+  const top = e.props.onScreen?.first ?? 0
   const isUnder = !isCorner && (form === 'always' || status !== null)
 
   // `hover`: the buttons over that corner while the pointer is anywhere on
@@ -2039,11 +2041,11 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // `glyph` avoids that by hovering an icon alone.
   const overlay =
     form === 'hover' ? (
-      <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor={overlayGround()}>
+      <Box position="absolute" top={top} right={0} display="none" hover={{ display: 'flex' }} backgroundColor={overlayGround()}>
         {controls}
       </Box>
     ) : isTop ? (
-      <Box position="absolute" top={0} right={0} columnGap={1} flexWrap="nowrap" backgroundColor={overlayGround()}>
+      <Box position="absolute" top={top} right={0} columnGap={1} flexWrap="nowrap" backgroundColor={overlayGround()}>
         {hasTime ? [<Text color="cyan">{time}</Text>] : []}
         {controls}
       </Box>
