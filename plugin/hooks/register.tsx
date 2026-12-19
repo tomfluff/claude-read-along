@@ -117,11 +117,23 @@ const buttons = (surface: RenderSurface = 'terminal') => {
   const chosen = str('buttons', 'hover')
   return surface === 'mobile' && (chosen === 'hover' || chosen === 'glyph') ? 'always' : chosen
 }
-/** `player`: band | hint | message | band+message. */
-const playerAt = () => str('player', 'band')
+/**
+ * Where the player shows (the `player` setting): any of `band`, a row above
+ * the prompt; `hint`, a row under it; `message`, a row under the message
+ * being read; joined by `+`, or `none`. `above` and `under` are read as
+ * `band` and `hint`.
+ */
+export const PLACES = ['band', 'hint', 'message'] as const
+export type Place = (typeof PLACES)[number]
+export const placesOf = (value: string): Place[] => {
+  const named = value.toLowerCase().split(/[+,\s]+/).map(word => (word === 'above' ? 'band' : word === 'under' ? 'hint' : word))
+  return PLACES.filter(place => named.includes(place))
+}
+const places = () => placesOf(str('player', 'band'))
+const shows = (place: Place) => places().includes(place)
 /** Whether a read's progress shows under its message. The phone draws no band, so there it always does. */
 const showsUnderMessage = (surface: RenderSurface = 'terminal') =>
-  surface === 'mobile' || playerAt() === 'message' || playerAt() === 'band+message'
+  surface === 'mobile' || shows('message')
 
 /**
  * What each surface has asked this mod to draw since it loaded, and the remote
@@ -134,8 +146,6 @@ const saw = (e: { surface: RenderSurface; component: string }) => {
   const bySurface = (drawn[e.surface] ??= {})
   bySurface[e.component] = (bySurface[e.component] ?? 0) + 1
 }
-/** The bottom player's form: a band above the prompt, a tail on the hint line, or none. */
-const bottomKind = () => (playerAt() === 'message' ? 'none' : playerAt() === 'hint' ? 'hint' : 'band')
 
 /**
  * Whether another mod hides the player band. The band is a row per mod (it
@@ -163,12 +173,12 @@ const band = {
 const checkBandSoon = () => {
   band.dueTick = ticks + 8 // about 3 s on, so the other mods have drawn
 }
-const hidesBand = () => bottomKind() === 'band' && band.isHidden === true
+const hidesBand = () => shows('band') && band.isHidden === true
 
 /** One step of the check, from the clock. */
 async function checkBand($: $) {
   if (band.startTick === 0) {
-    if (!band.dueTick || ticks < band.dueTick || bottomKind() !== 'band') return
+    if (!band.dueTick || ticks < band.dueTick || !shows('band')) return
     band.dueTick = 0
     band.startTick = ticks
     band.sawBand = band.sawHint = false
@@ -651,12 +661,12 @@ async function surfacesReport($: $) {
     lines.push(`  ${surface}: ${asks.length ? asks.join(', ') : 'has asked for nothing yet'}`)
   }
   if (attached.size) lines.push(`  remote clients: ${[...attached].join(', ')}`)
-  if (bottomKind() === 'band') {
+  if (shows('band')) {
     lines.push(
       band.isHidden === undefined
         ? 'Player above the prompt: not checked yet (it is checked after each turn).'
         : band.isHidden
-          ? 'Player above the prompt: hidden by another mod, so it shows on the line under the prompt. A mod draws over every mod\'s row there; turn that mod off, move read-along above it in enabledPlugins (~/.claude/settings.json), or set player to hint.'
+          ? 'Player above the prompt: hidden by another mod, so it shows under the prompt. A mod draws over every mod\'s row there; turn that mod off, move read-along above it in enabledPlugins (~/.claude/settings.json), or turn the player under the prompt on instead.'
           : 'Player above the prompt: shown.',
     )
   }
@@ -1961,32 +1971,54 @@ async function drawMessage($: $, e: MessageEvent, raw: string, key: string, lead
   return next(marked ? ({ ...e, props: { ...e.props, text: marked } } as MessageEvent) : e)
 }
 
-/** The player's one row: idle settings, or the read in progress with its controls. */
+/**
+ * The player's row, above the prompt or under it: idle, the voice, the speed
+ * and what starts a read or opens the settings; while a read plays, its
+ * progress and controls. `id` sets the row's buttons apart from the other
+ * row's (a surface refuses a press on a key drawn twice); the hotkeys go to
+ * one row only.
+ */
 // Indented one column with two spaces after the icon, as token-weather's line
 // is, so the two rows' icons and first words line up.
-async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderElement> {
+async function playerRow($: $, e: RenderInput<'AbovePrompt'> | RenderInput<'PromptHint'>, { id, hasKeys, cols }: { id: string; hasKeys: boolean; cols: number }): Promise<RenderElement> {
   const { Box, Text, Button } = $.ui.resolve(e)
   const status = await read($, now)
   const s = await settings($)
-  const cols = e.props.bodyColumns ?? e.viewport?.columns ?? 80
+  const key = (hotkey: string) => (hasKeys ? { hotkey } : {})
+  const figure = `${status?.speed ?? s.speed}×`
+  /** The speed's buttons, with its figure between them where the row has room for it. */
+  const speed = (hasFigure: boolean) => [
+    <Button key={`${id}slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />,
+    ...(hasFigure
+      ? [
+          <Box flexShrink={0}>
+            <Text dimColor>{figure}</Text>
+          </Box>,
+        ]
+      : []),
+    <Button key={`${id}faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />,
+  ]
 
   if (status === null) {
+    const voice = voiceName(await mainVoice($, s))
     const auto = s.autoReadReplies === 'off' && !s.autoReadMine ? 'auto-read off' : `auto-read ${[s.autoReadReplies !== 'off' ? `replies (${s.autoReadReplies})` : '', s.autoReadMine ? 'mine' : ''].filter(Boolean).join(' + ')}`
+    // The note on auto-read is the first to go where the row is short of room.
+    const hasNote = cols >= 1 + 3 + voice.length + 16 + auto.length + 32
     return (
       <Box columnGap={1} flexWrap="nowrap" paddingX={1}>
-        <Text wrap="truncate-end">
-          <Text color="magenta" weight="bold">
-            {icon('idle')}
-            {'  '}
-            {voiceName(await mainVoice($, s))}
-          </Text>
-          <Text dimColor>
-            {'  '}
-            {s.speed}× · {auto}
-          </Text>
+        <Text color="magenta" weight="bold">
+          {icon('idle')}
+          {' '}
         </Text>
-        <Button key="last" hotkey="r" label="▶ last reply" onPress={() => readLast($)} />
-        <Button key="settings" hotkey="o" label="settings" onPress={() => openPane($)} />
+        <Button key={`${id}voice`} plain label={voice} onPress={() => nextVoice($)}>
+          <Text color="magenta" weight="bold">
+            {voice}
+          </Text>
+        </Button>
+        {speed(true)}
+        {hasNote ? [<Text dimColor wrap="truncate-end">{auto}</Text>] : []}
+        <Button key={`${id}last`} {...key('r')} label="▶ last reply" onPress={() => readLast($)} />
+        <Button key={`${id}settings`} {...key('o')} label="settings" onPress={() => openPane($)} />
       </Box>
     )
   }
@@ -1999,7 +2031,10 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
   // Laid out like token-weather's line: icon and voice name in bold colour
   // (where "Showers" sits), then the details. The name is the voice button.
   // Everything but the bar has a fixed width; the bar takes what is left, so the row never wraps.
-  const fixed = 1 + 3 + voice.length + 2 + 12 + where.length + queued.length + 6 * 6 + 2
+  const base = 1 + 3 + voice.length + 2 + 12 + where.length + queued.length + 6 * 6 + 2
+  // The figure is the first to go where the row is short of room: a row that wraps pushes the transcript.
+  const hasFigure = cols >= base + figure.length + 1 + 8
+  const fixed = base + (hasFigure ? figure.length + 1 : 0)
   const width = Math.max(4, Math.min(40, cols - fixed))
   return (
     <Box flexWrap="nowrap" paddingX={1}>
@@ -2007,7 +2042,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
         {icon(stateOf(status))}
         {'  '}
       </Text>
-      <Button key="voice" plain label={voice} onPress={() => nextVoice($)}>
+      <Button key={`${id}voice`} plain label={voice} onPress={() => nextVoice($)}>
         <Text color="cyan" weight="bold">
           {voice}
         </Text>
@@ -2020,12 +2055,11 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
             {queued}
           </Text>
         </Text>
-        <Button key="toggle" hotkey="p" label={isPaused ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
-        <Button key="stop" hotkey="s" label={btn('stop')} onPress={() => control($, 'stop')} />
-        <Button key="back" hotkey="b" label={btn('back')} onPress={() => control($, 'back')} />
-        <Button key="forward" hotkey="n" label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
-        <Button key="slower" label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />
-        <Button key="faster" label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />
+        <Button key={`${id}toggle`} {...key('p')} label={isPaused ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
+        <Button key={`${id}stop`} {...key('s')} label={btn('stop')} onPress={() => control($, 'stop')} />
+        <Button key={`${id}back`} {...key('b')} label={btn('back')} onPress={() => control($, 'back')} />
+        <Button key={`${id}forward`} {...key('n')} label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
+        {speed(hasFigure)}
       </Box>
     </Box>
   )
@@ -2205,28 +2239,30 @@ export const register: Register = (on, options) => {
 
   // The player at the bottom: one row that is always there, idle or reading,
   // so it never pushes the transcript when a read starts or ends. With
-  // `player: hint` it is a dim tail on the hint line under the prompt instead.
+  // `hint` in the `player` setting the same row is drawn under the prompt.
   // The band is a row per mod, so other mods' rows stay beside this one.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     saw(e)
     await read($, bandCheck) // so the band check redraws this, and only this and the hint line
     if (e.surface === 'terminal') band.sawBand = true
-    if (e.props.hasSurvey || bottomKind() !== 'band') return next(e)
-    return playerRow($, e)
+    if (e.props.hasSurvey || !shows('band')) return next(e)
+    return playerRow($, e, { id: '', hasKeys: true, cols: e.props.bodyColumns ?? e.viewport?.columns ?? 80 })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     saw(e)
     await read($, bandCheck)
     if (e.surface === 'terminal') band.sawHint = true
-    // The hint line also carries the player while another mod hides the band.
-    if (bottomKind() !== 'hint' && !hidesBand()) return next(e)
-    const status = await read($, now)
-    if (status === null) return next(e)
-    const s = await settings($)
-    const mark = icon(stateOf(status))
-    const tail = `${mark} ${clock(status.position)}/${clock(status.total)} · ${status.speed ?? s.speed}× ${voiceName(status.voice ?? (await mainVoice($, s)))}`
-    return next({ ...e, props: { ...e.props, tail } })
+    // The player under the prompt: a row of its own under the engine's line, there idle or reading
+    // as the band is, so nothing jumps. It also stands in while another mod hides the band.
+    if (!shows('hint') && !hidesBand()) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {await next(e)}
+        {await playerRow($, e, { id: 'hint-', hasKeys: !shows('band') || hidesBand(), cols: e.viewport?.columns ?? 80 })}
+      </Box>
+    )
   })
 
   // /read-along with no arguments: the settings, one place for all of them.
@@ -2459,20 +2495,21 @@ const TABS = [
   ['voice', 'Voice'],
   ['auto', 'Auto-read'],
   ['look', 'Look'],
+  ['player', 'Player'],
 ] as const
 
-/** Where the player shows, as the pane names each `player` choice. */
-const PLAYERS: Record<string, string> = { band: 'above prompt', hint: 'under prompt', message: 'under message', 'band+message': 'above + message' }
-/** What choosing each says, since all but the band show only while a read plays. */
-const PLAYER_SAYS: Record<string, string> = {
+/** The player's places as the pane names them, and what turning each on says. */
+const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under prompt', message: 'Under message' }
+const PLACE_SAYS: Record<Place, string> = {
   band: 'a row above the prompt, always there',
-  hint: 'on the line under the prompt, while a read plays',
-  message: 'under the message being read, while it plays',
-  'band+message': 'a row above the prompt, and under the message while it plays',
+  hint: 'a row under the prompt, always there',
+  message: 'a row under the message being read, while it plays',
 }
 
-async function setPlayer($: $, value: string) {
-  if (await setOption($, 'player', value)) $.ui.toast(`Read-along player: ${PLAYER_SAYS[value] ?? value}.`)
+/** Turns one of the player's places on or off, the others as they are. */
+async function setPlace($: $, place: Place, isOn: boolean) {
+  const next = PLACES.filter(p => (p === place ? isOn : shows(p)))
+  if ((await setOption($, 'player', next.join('+') || 'none')) && isOn) $.ui.toast(`Read-along player: ${PLACE_SAYS[place]}.`)
 }
 
 /** Opens the settings, the theme read again first: it may have changed since the session started. */
@@ -2511,7 +2548,7 @@ function paneKit($: $, e: RenderInput<'Pane'>, labelWidth: number, isHelp: boole
  * The Look tab, each choice saved at once, under a sample drawn as a read
  * is: the sentence's style; the colour, by name or one's own (typed, and
  * offered again after another is chosen); the mark on the word being heard;
- * the mark beside the line; the dimming; where the player shows.
+ * the mark beside the line; the dimming.
  */
 async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<RenderElement[]> {
   const ui = $.ui.resolve(e)
@@ -2556,11 +2593,26 @@ async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<R
     row('mark', 'Line', (['none', 'bar', 'box'] as const).map(v => <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => setOption($, 'highlightMark', v)} />)),
     ...help('mark', 'A bar beside the line being read, or a box around it.'),
     row('dim', 'Dim the rest', (['off', 'on'] as const).map(v => <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => setOption($, 'dimRest', v === 'on')} />)),
-    <Box key="row-player-gap" marginTop={1}>
-      {row('player', 'Player', Object.keys(PLAYERS).map(v => <Button key={`player-${v}`} label={PLAYERS[v] ?? v} variant={pick(playerAt() === v)} onPress={() => setPlayer($, v)} />))}
-    </Box>,
-    ...help('player', `Where the progress and controls show. Now: ${PLAYER_SAYS[playerAt()] ?? playerAt()}.`),
-    ...help('look', 'These are saved as you choose. Icons and the message buttons are in /config under read-along.'),
+    ...help('look', 'These are saved as you choose.'),
+  ]
+}
+
+/**
+ * The Player tab: each place the player can show, on or off on its own, and
+ * the buttons a message carries. Saved at once.
+ */
+function playerTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): RenderElement[] {
+  const { Button } = $.ui.resolve(e)
+  const { pick, row, help } = paneKit($, e, 16, isHelp)
+  const form = str('buttons', 'hover')
+  return [
+    ...PLACES.flatMap(place => [
+      row(`place-${place}`, PLACE_NAMES[place], (['off', 'on'] as const).map(v => <Button key={`place-${place}-${v}`} label={v} variant={pick(shows(place) === (v === 'on'))} onPress={() => setPlace($, place, v === 'on')} />)),
+      ...help(`place-${place}`, `${PLACE_SAYS[place][0]?.toUpperCase()}${PLACE_SAYS[place].slice(1)}.`),
+    ]),
+    row('buttons', 'On each message', ['off', 'hover', 'glyph', 'always'].map(v => <Button key={`buttons-${v}`} label={v} variant={pick(form === v)} onPress={() => setOption($, 'buttons', v)} />)),
+    ...help('buttons', "A message's own buttons. hover: over its corner while the pointer is on it. glyph: while the pointer is on the ♪ at its right. always: under every message."),
+    ...help('player', 'These are saved as you choose. With every place off, the commands and the keys still work: /read-along help.'),
   ]
 }
 
@@ -2647,7 +2699,8 @@ async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement
   const tab = await read($, paneTab)
   const isHelp = await read($, paneHelp)
   const isAsking = await read($, confirmReset)
-  const rows = tab === 'look' ? await lookTab($, e, isHelp) : tab === 'auto' ? autoTab($, e, s, isHelp) : await voiceTab($, e, s, isHelp)
+  const isSavedAtOnce = tab === 'look' || tab === 'player'
+  const rows = tab === 'look' ? await lookTab($, e, isHelp) : tab === 'player' ? playerTab($, e, isHelp) : tab === 'auto' ? autoTab($, e, s, isHelp) : await voiceTab($, e, s, isHelp)
 
   return (
     <Box flexDirection="column" rowGap={1}>
@@ -2664,12 +2717,12 @@ async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement
       <Box columnGap={1} flexWrap="wrap">
         <Button key="read-last" label="▶ read last reply" onPress={() => readLast($)} />
         <Button key="stop" label="■ stop" onPress={() => control($, 'stop')} />
-        {tab === 'look'
+        {isSavedAtOnce
           ? []
           : [<Button key="save" variant="primary" label="save as defaults" onPress={async () => $.ui.toast(await saveDefaults($))} />, <Button key="reset" label="reset…" onPress={() => update($, confirmReset, () => true)} />]}
       </Box>
-      {tab !== 'look' && isHelp ? [<Text key="help-save" dimColor>Voice and Auto-read choices last for this conversation; save as defaults keeps them. /read-along reset defaults goes back to the plugin's own.</Text>] : []}
-      {isAsking && tab !== 'look'
+      {!isSavedAtOnce && isHelp ? [<Text key="help-save" dimColor>Voice and Auto-read choices last for this conversation; save as defaults keeps them. /read-along reset defaults goes back to the plugin's own.</Text>] : []}
+      {isAsking && !isSavedAtOnce
         ? [
             <Box key="reset-ask" columnGap={1} flexWrap="wrap">
               <Text>Reset this session's choices to your saved defaults?</Text>

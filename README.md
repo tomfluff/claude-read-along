@@ -183,9 +183,9 @@ repository and run `claude plugin validate .` in it.
   reply, `o` settings. While something is read, `ctrl+x p` pauses and
   resumes and `ctrl+x s` stops, from the prompt, a pane or the band (not
   while a question, menu or dialog of Claude Code's own is open).
-- **`/read-along`** opens the settings, in three tabs: Voice (a voice per
-  language, speed, volume), Auto-read, and Look (the highlight and the
-  player's place). `?` shows a line of help under each setting. Changes last for the conversation (a
+- **`/read-along`** opens the settings, in four tabs: Voice (a voice per
+  language, speed, volume), Auto-read, Look (the highlight) and Player
+  (where the player shows). `?` shows a line of help under each setting. Changes last for the conversation (a
   resume or a compaction keeps them); **save as defaults** keeps them for new
   ones.
 
@@ -230,7 +230,7 @@ All in `/config` under read-along.
 | Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
 | Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
-| Player | band | Where the progress and controls show: `band`, a row above the prompt that is always there; `hint`, dim text on the line under the prompt; `message`, under the message being read; `band+message`, both. `hint` and `message` show only while a read plays. The pane names them above prompt, under prompt, under message, and above + message. |
+| Player | band | Where the player shows, each place on or off on its own in the settings' Player tab: above the prompt (`band`), under the prompt (`hint`), under the message being read (`message`). The two rows at the prompt are always there and hold the voice, the speed, play last reply and the settings, then the read's progress and controls. The row under a message shows while it plays. In /config the places are joined by `+`, such as `band+message`; `none` hides all three. |
 | Icons | text | `nerd` for Nerd Font media icons. |
 | Lower other apps while reading | off | WSL only for now: turns music and browsers down while speaking. |
 

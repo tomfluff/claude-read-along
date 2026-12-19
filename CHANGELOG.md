@@ -38,12 +38,16 @@
   `darker` set it yourself where that looks wrong on your terminal or theme.
 - Two more settings for the read: mark the line with a bar in the margin or
   a frame, and dim the rest of the message.
-- The settings pane has three tabs, Voice, Auto-read and Look, with each
+- The settings pane has four tabs, Voice, Auto-read, Look and Player, with each
   setting's name in one column and its choices beside it. The explanations
   show when you press `?`. Look has a sample drawn in the look chosen.
-- The player's choices are named for where it shows (above prompt, under
-  prompt, under message, above + message), and choosing one says when it
-  shows: all but the row above the prompt appear only while a read plays.
+- The player's places are each on or off on their own, in the settings'
+  Player tab: above the prompt, under the prompt, under the message being
+  read. Under the prompt is now a row with the same controls as the row
+  above it, there whether or not a read plays; it was dim text that showed
+  only during a read. Both rows carry the voice and the speed while nothing
+  plays. The message buttons (hover, glyph, always, off) are in the same tab.
+  `band+message` and the other old values still work.
 - This session's choices last with the conversation: a resume or a
   compaction keeps them (a rewind goes back to the choices of that moment).
   Only what you changed is kept, so defaults you save later still apply to

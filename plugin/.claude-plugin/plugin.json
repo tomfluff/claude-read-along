@@ -153,14 +153,8 @@
     "player": {
       "type": "string",
       "title": "Player",
-      "description": "Where the progress and controls show. band: a row above the prompt, always there so nothing jumps; hint: dim text on the line under the prompt; message: under the message being read; band+message: both. hint and message show only while a read plays.",
-      "default": "band",
-      "options": [
-        "band",
-        "hint",
-        "message",
-        "band+message"
-      ]
+      "description": "Where the player shows, any of these joined by +: band, a row above the prompt; hint, a row under the prompt; message, a row under the message being read while it plays. For example band+message. none hides all three. The settings pane's Player tab turns each on or off.",
+      "default": "band"
     },
     "icons": {
       "type": "string",

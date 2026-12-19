@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { COLOURS, distance, factoryDefaults, isColour, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
+import { COLOURS, distance, placesOf, factoryDefaults, isColour, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -67,6 +67,39 @@ test('the bottom player is one row even while idle, so nothing jumps', async ($,
   expect(row.type).toBe('Box')
   expect(row.props?.flexWrap).toBe('nowrap')
   expect(row.props?.flexDirection).toBeUndefined()
+})
+
+test('the player setting names any of its places, the old names and none included', async () => {
+  expect(placesOf('band')).toEqual(['band'])
+  expect(placesOf('band+message')).toEqual(['band', 'message'])
+  expect(placesOf('message, hint')).toEqual(['hint', 'message'])
+  expect(placesOf('Above + Under')).toEqual(['band', 'hint'])
+  expect(placesOf('none')).toEqual([])
+  expect(placesOf('')).toEqual([])
+})
+
+test('the player under the prompt is a row of its own under the hint line, with the controls, idle or reading', { options: { player: 'hint' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const above = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })
+  expect(await above.find({ key: 'last' })).toBeUndefined()
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })
+  for (const key of ['hint-last', 'hint-settings', 'hint-voice', 'hint-slower', 'hint-faster']) expect(await ui.find({ key })).toBeDefined()
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn.indexOf('"type":"engine"')).toBeLessThan(drawn.indexOf('hint-last')) // under the engine's own line
+  expect(drawn).toContain('"hotkey":"r"') // the only row, so the keys are its
+})
+
+test('with the player above and under the prompt, the keys go to one row and no button is drawn twice', { options: { player: 'band+hint' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const above = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })).drawn())
+  const under = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })).drawn())
+  expect(above).toContain('"hotkey":"r"')
+  expect(under).not.toContain('"hotkey"')
+  for (const key of ['last', 'settings', 'voice', 'slower', 'faster']) {
+    expect(above).toContain(`"key":"${key}"`)
+    expect(under).toContain(`"key":"hint-${key}"`)
+    expect(under).not.toContain(`"key":"${key}"`)
+  }
 })
 
 test('player: message leaves the prompt band to the engine', { options: { player: 'message' } }, async ($, on) => {
@@ -753,7 +786,7 @@ test("the plugin's own defaults come from its manifest's userConfig", async () =
 })
 
 const paneSetup = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => JSON.stringify(await (await paneMount($, on)).drawn())
-const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], tab?: 'auto' | 'look') => {
+const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], tab?: 'auto' | 'look' | 'player') => {
   mock.env(on, { USER: 'tester' })
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }))
@@ -791,7 +824,7 @@ test('the settings show one tab at a time, and help only on asking', async ($, o
   const ui = await paneMount($, on)
   const voice = JSON.stringify(await ui.drawn())
   expect(voice).toContain('"key":"tab-voice","label":"Voice","variant":"primary"')
-  for (const key of ['replies-all', 'style-underline', 'player-band']) expect(voice).not.toContain(`"key":"${key}"`)
+  for (const key of ['replies-all', 'style-underline', 'place-band-on']) expect(voice).not.toContain(`"key":"${key}"`)
   await ui.press({ key: 'tab-auto' })
   const auto = JSON.stringify(await ui.drawn())
   for (const key of ['replies-all', 'thinking-on', 'mine-on', 'waiting-on', 'words-on']) expect(auto).toContain(`"key":"${key}"`)
@@ -802,13 +835,37 @@ test('the settings show one tab at a time, and help only on asking', async ($, o
   await ui.press({ key: 'help' })
   await ui.press({ key: 'tab-look' })
   const look = JSON.stringify(await ui.drawn())
-  // The player's choices say where it shows; what is saved at once needs no save button.
-  for (const label of ['above prompt', 'under prompt', 'under message', 'above + message']) expect(look).toContain(`"label":"${label}"`)
-  expect(look).not.toContain('"key":"save"')
+  expect(look).not.toContain('"key":"save"') // what is saved at once needs no save button
   // The block's shade is offered only where the word is a block.
   expect(look).not.toContain('"key":"shade-auto"')
-  await ui.press({ key: 'player-hint' })
-  expect(toasts.at(-1)).toContain('under the prompt, while a read plays')
+})
+
+test("the player's places are each on or off on their own", { options: { player: 'band+message' } }, async ($, on) => {
+  const sets: { key: string; value: unknown }[] = []
+  on('config.set', async ($, e) => {
+    sets.push({ key: e.key, value: e.value })
+    return { value: e.value }
+  })
+  const toasts: string[] = []
+  on('ui.toast', async ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  const ui = await paneMount($, on, 'player')
+  const drawn = JSON.stringify(await ui.drawn())
+  for (const [place, isOn] of [['band', true], ['hint', false], ['message', true]] as const) expect(drawn).toContain(`"key":"place-${place}-${isOn ? 'on' : 'off'}","label":"${isOn ? 'on' : 'off'}","variant":"primary"`)
+  expect(drawn).toContain('"key":"buttons-hover","label":"hover","variant":"primary"')
+  expect(drawn).not.toContain('"key":"save"')
+  // This drawing's options are the test's own, so each press starts from band+message.
+  await ui.press({ key: 'place-hint-on' })
+  await ui.press({ key: 'place-band-off' })
+  await ui.press({ key: 'buttons-off' })
+  expect(sets).toEqual([
+    { key: 'read-along.player', value: 'band+hint+message' },
+    { key: 'read-along.player', value: 'message' },
+    { key: 'read-along.buttons', value: 'off' },
+  ])
+  expect(toasts).toEqual(['Read-along player: a row under the prompt, always there.']) // said on turning one on
 })
 
 test('the settings show the styles, colours and marks, each saved at once, over a sample', async ($, on) => {
