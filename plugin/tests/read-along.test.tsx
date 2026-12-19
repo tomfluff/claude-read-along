@@ -173,13 +173,41 @@ test('the word being heard always shows inside its sentence', async () => {
   expect(wordPaint('underline', 'background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff', underline: true })
   expect(wordPaint('bold', 'reverse', 'accent')).toEqual({ inverse: true, weight: 'bold' })
   expect(wordPaint('underline', 'none', 'accent')).toEqual({ underline: true })
-  // A block: the colours swapped where the sentence is on the colour, else the colour as a background.
-  expect(wordPaint('block', 'background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff', inverse: true })
-  expect(wordPaint('block', 'underline', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#7d1010', color: '#ffffff' })
-  expect(wordPaint('block', 'reverse', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
-  // A mark the sentence carries already would not show: a block instead.
-  expect(wordPaint('underline', 'underline', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
-  expect(wordPaint('bold', 'bold', 'marker')).toEqual({ backgroundColor: '#ffe066', color: '#1a1a1a' })
+  // A block in a sentence on a colour: that colour a step away, never the colours swapped, the text still reading.
+  expect(wordPaint('block', 'background', '#7d1010/#ffffff')).toEqual({ backgroundColor: '#ad2f29', color: '#ffffff' })
+  const ratio = (a: string, b: string) => {
+    const lum = (hex: string) => {
+      const [r = 0, g = 0, bl = 0] = [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+    }
+    const [hi = 0, lo = 0] = [lum(a), lum(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  for (const mode of ['dark', 'light'] as const)
+    for (const style of STYLES)
+      for (const colour of [...Object.keys(COLOURS), '#7d1010', '#7d1010/#ffffff', '#ff5f6d', '#808080', '#000000', '#ffffff', 'yellow']) {
+        const sentence = sentencePaint(style, colour)
+        const block = wordPaint('block', style, colour, mode)!
+        expect(block.inverse).toBeUndefined()
+        for (const t of [0, 0.5, 1]) {
+          const at = paintAt(block, t, mode)
+          expect(at).not.toEqual(paintAt(sentence, t, mode))
+          expect(ratio(at.backgroundColor ?? '', at.color ?? '')).toBeGreaterThanOrEqual(4.5) // the word reads
+          // Seen, without glare: off the sentence's colour, but nowhere near the black-on-white of swapped colours.
+          const under = paintAt(sentence, t, mode).backgroundColor
+          if (under?.startsWith('#')) {
+            expect(ratio(at.backgroundColor ?? '', under)).toBeGreaterThan(1.15)
+            expect(ratio(at.backgroundColor ?? '', under)).toBeLessThan(3)
+          }
+        }
+      }
+  // A theme colour is worked out from the theme in force: lighter text on a light theme's accent, darker on a dark one's.
+  expect(wordPaint('block', 'background', 'accent', 'dark')).not.toEqual(wordPaint('block', 'background', 'accent', 'light'))
+  // A colour only the terminal knows keeps the sentence's own, the word underlined and bold.
+  expect(wordPaint('block', 'background', 'ansi256(12)')).toEqual({ backgroundColor: 'ansi256(12)', underline: true, weight: 'bold' })
+  // A mark the sentence carries already would not show: a block instead, the mark kept.
+  expect(wordPaint('underline', 'underline', 'marker')).toEqual(wordPaint('block', 'underline', 'marker'))
+  expect(wordPaint('bold', 'bold', 'marker')?.backgroundColor).toMatch(/^#/)
   // No mark is the sentence's own paint, whatever the style.
   for (const style of STYLES) for (const mark of WORD_MARKS) if (mark !== 'off') expect(wordPaint(mark, style, 'accent')).not.toEqual(sentencePaint(style, 'accent'))
 })
@@ -409,7 +437,7 @@ test('a quote being read keeps its dim bar and italics', async ($, on) => {
 test('looks: the word being heard is marked inside the sentence, in a line and in a table', { options: { highlight: 'background', highlightColor: '#7d1010/#ffffff', highlightWord: 'block' } }, async ($, on) => {
   const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'word', 80, [6, 10])
   expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":["First "]')
-  expect(drawn).toContain('"weight":"bold","backgroundColor":"#7d1010","color":"#ffffff","inverse":true},"children":["item"]') // the word: the colours swapped, its bold kept
+  expect(drawn).toContain('"weight":"bold","backgroundColor":"#ad2f29","color":"#ffffff"},"children":["item"]') // the word: the colour a step lighter, its bold kept
   expect(drawn).toContain('"backgroundColor":"#7d1010","color":"#ffffff"},"children":[" here."]')
 })
 
@@ -705,7 +733,7 @@ test("the plugin's own defaults come from its manifest's userConfig", async () =
 })
 
 const paneSetup = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => JSON.stringify(await (await paneMount($, on)).drawn())
-const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) => {
+const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], tab?: 'auto' | 'look') => {
   mock.env(on, { USER: 'tester' })
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }))
@@ -713,22 +741,52 @@ const paneMount = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
   on('ui.status', async () => ({ value: undefined }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-  return $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Pane', props: { title: 'Read-along', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, requestId: 'read-along' })
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Pane', props: { title: 'Read-along', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }, requestId: 'read-along' })
+  if (tab) await ui.press({ key: `tab-${tab}` }) // the pane opens on Voice
+  return ui
 }
 
 test('by default the settings show the main voice alone, the other languages a click away', async ($, on) => {
   const drawn = await paneSetup($, on)
-  expect(drawn).not.toContain('Japanese voice')
-  expect(drawn).toContain('"label":"Japanese"') // under Other languages
+  expect(drawn).not.toContain('"key":"row-group-ja"')
+  expect(drawn).toContain('"key":"add-ja","label":"Japanese"') // under Add language
   expect(drawn).toContain('"label":"Hebrew"')
-  // The actions sit under the player choice: read and stop, then save and reset.
+  // The actions sit under the settings: read and stop, then save and reset.
   const at = (label: string) => drawn.indexOf(`"label":"${label}"`)
-  expect(at('band+message')).toBeLessThan(at('▶ read last reply'))
+  expect(at('more…')).toBeLessThan(at('▶ read last reply'))
   expect(at('■ stop')).toBeLessThan(at('save as defaults'))
   expect(at('save as defaults')).toBeLessThan(at('reset…'))
-  // The settings scroll between the read's state and the buttons that act, which stay put.
-  expect(drawn).toContain('"overflowY":"scroll"')
-  expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('band+message'))
+  // The settings scroll between the tabs and the buttons that act, which stay put.
+  expect(at('Look')).toBeLessThan(drawn.indexOf('"overflowY":"scroll"'))
+  expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('more…'))
+})
+
+test('the settings show one tab at a time, and help only on asking', async ($, on) => {
+  on('config.set', async ($, e) => ({ value: e.value }))
+  const toasts: string[] = []
+  on('ui.toast', async ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  const ui = await paneMount($, on)
+  const voice = JSON.stringify(await ui.drawn())
+  expect(voice).toContain('"key":"tab-voice","label":"Voice","variant":"primary"')
+  for (const key of ['replies-all', 'style-underline', 'player-band']) expect(voice).not.toContain(`"key":"${key}"`)
+  await ui.press({ key: 'tab-auto' })
+  const auto = JSON.stringify(await ui.drawn())
+  for (const key of ['replies-all', 'thinking-on', 'mine-on', 'waiting-on', 'words-on']) expect(auto).toContain(`"key":"${key}"`)
+  expect(auto).not.toContain('"key":"faster"')
+  expect(auto).not.toContain('Claude Haiku') // the explanations wait behind ?
+  await ui.press({ key: 'help' })
+  expect(JSON.stringify(await ui.drawn())).toContain('Claude Haiku')
+  await ui.press({ key: 'help' })
+  await ui.press({ key: 'tab-look' })
+  const look = JSON.stringify(await ui.drawn())
+  // The player's choices say where it shows; what is saved at once needs no save button.
+  for (const label of ['above prompt', 'under prompt', 'under message', 'above + message']) expect(look).toContain(`"label":"${label}"`)
+  expect(look).not.toContain('"key":"save"')
+  await ui.press({ key: 'player-hint' })
+  expect(toasts.at(-1)).toContain('under the prompt, while a read plays')
 })
 
 test('the settings show the styles, colours and marks, each saved at once, over a sample', async ($, on) => {
@@ -737,7 +795,7 @@ test('the settings show the styles, colours and marks, each saved at once, over 
     sets.push({ key: e.key, value: e.value })
     return { value: e.value }
   })
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'look')
   const drawn = JSON.stringify(await ui.drawn())
   for (const name of STYLES) expect(drawn).toContain(`"key":"style-${name}"`)
   for (const name of Object.keys(COLOURS)) expect(drawn).toContain(`"key":"colour-${name}"`)
@@ -773,7 +831,7 @@ test("a colour of one's own is typed in the settings, and stays on offer after a
     if (e.key === 'ownColour') kept.push(e.value)
     return next(e)
   })
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'look')
   expect(JSON.stringify(await ui.drawn())).toContain('"label":"yours: #7d1010/#ffffff","variant":"primary"')
   await ui.press({ key: 'colour-marker' })
   expect(sets).toEqual([{ key: 'read-along.highlightColor', value: 'marker' }])
@@ -798,7 +856,7 @@ test('a 0.9.2 colour stays in the highlight setting when its move to the colour 
     return { value: e.value }
   })
   on('ui.toast', async () => ({ value: undefined }))
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'look')
   await ui.press({ key: 'style-underline' })
   await ui.press({ key: 'colour-marker' })
   expect(sets).toEqual([]) // `highlight` still holds the colour
@@ -812,7 +870,7 @@ test('a style chosen over a colour that 0.9.2 kept in the highlight setting keep
     sets.push({ key: e.key, value: e.value })
     return { value: e.value }
   })
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'look')
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('"key":"style-background","label":"background","variant":"primary"')
   expect(drawn).toContain('"label":"yours: #7d1010/#ffffff","variant":"primary"')
@@ -831,8 +889,8 @@ test('a style chosen over a colour that 0.9.2 kept in the highlight setting keep
 
 test('saved voices for a language keep it shown in the settings', { options: { voices: 'main=auto; ja=kokoro:jf_alpha; he=win:Microsoft Hila Native' } }, async ($, on) => {
   const drawn = await paneSetup($, on)
-  expect(drawn).toContain('Japanese voice')
-  expect(drawn).toContain('Hebrew voice')
+  expect(drawn).toContain('"key":"row-group-ja"')
+  expect(drawn).toContain('"key":"row-group-he"')
 })
 
 test("Haiku's answer becomes pairs of written and spoken forms found in the text", async () => {
@@ -936,7 +994,7 @@ test('this session\'s choices last with the conversation, only what changed', as
     return next(e)
   })
   mock.clock(on)
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'auto')
   await ui.press({ key: 'mine-on' })
   expect(writes).toEqual([{ key: 'prefs', value: { autoReadMine: true }, lasts: 'transcript' }])
 })
@@ -962,8 +1020,9 @@ test('choices brought back from the transcript are in range, of the settings\' o
 test('a kept choice of the wrong type never reaches the settings', async ($, on) => {
   on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => next({ ...e, value: { speed: 'fast', evil: true } as never }))
   mock.clock(on)
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'auto')
   await ui.press({ key: 'mine-on' }) // the write the hook above tampers with
+  await ui.press({ key: 'tab-voice' }) // where the speed shows
   expect(await ui.find({ text: '1.25×' })).toBeDefined()
 })
 
@@ -1021,7 +1080,7 @@ test('save as defaults saves every choice, sayWaiting too, and then lets go of t
   })
   on('ui.toast', async () => ({ value: undefined }))
   mock.clock(on)
-  const ui = await paneMount($, on)
+  const ui = await paneMount($, on, 'auto')
   await ui.press({ key: 'waiting-on' })
   await ui.press({ key: 'save' })
   expect(sets['read-along.sayWaiting']).toBe(true)

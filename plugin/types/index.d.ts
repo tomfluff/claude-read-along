@@ -85,6 +85,9 @@ declare module 'claude-code' {
       voices: ReadAlongVoice[] | null
       /** The settings pane is asking whether to reset this session's choices. */
       confirmReset: boolean
+      /** The settings pane's tab on show, and whether its help lines are. */
+      paneTab: 'voice' | 'auto' | 'look'
+      paneHelp: boolean
       /** Bumped to redraw only the band and the hint line, for the check that another mod hides the band. */
       bandCheck: number
     }

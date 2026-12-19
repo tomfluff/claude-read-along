@@ -101,7 +101,7 @@
     "highlightWord": {
       "type": "string",
       "title": "Mark the word being heard",
-      "description": "Besides the sentence: off; underline or bold, on top of the sentence's own look; or block, the word on a block of colour. A mark the sentence has already (underline in an underlined sentence) becomes a block. The Windows voices and Kokoro on PyTorch say when each word starts; for other voices the service works it out from the sound, usually to within a word.",
+      "description": "Besides the sentence: off; underline or bold, on top of the sentence's own look; or block, the word on a shade of the sentence's colour, worked out to show without glare. A mark the sentence has already (underline in an underlined sentence) becomes a block. The Windows voices and Kokoro on PyTorch say when each word starts; for other voices the service works it out from the sound, usually to within a word.",
       "default": "off",
       "options": [
         "off",
@@ -142,7 +142,7 @@
     "player": {
       "type": "string",
       "title": "Player",
-      "description": "band: a one-row player above the prompt, always there so nothing jumps; hint: progress as dim text on the hint line under the prompt; message: progress and controls under the message being read; band+message: both.",
+      "description": "Where the progress and controls show. band: a row above the prompt, always there so nothing jumps; hint: dim text on the line under the prompt; message: under the message being read; band+message: both. hint and message show only while a read plays.",
       "default": "band",
       "options": [
         "band",

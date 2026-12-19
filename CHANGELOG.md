@@ -32,9 +32,17 @@
   when each word starts; for other voices the service works it out from the
   sound, usually to within a word. A script written without spaces
   (Japanese, Chinese, Thai) needs a voice that reports its words.
+  The block is a shade of the sentence's own colour, a step lighter or
+  darker with the text still easy to read, where it used to swap the text's
+  colour and the background's.
 - Two more settings for the read: mark the line with a bar in the margin or
-  a frame, and dim the rest of the message. The settings pane has them all,
-  over a sample drawn in the look chosen.
+  a frame, and dim the rest of the message.
+- The settings pane has three tabs, Voice, Auto-read and Look, with each
+  setting's name in one column and its choices beside it. The explanations
+  show when you press `?`. Look has a sample drawn in the look chosen.
+- The player's choices are named for where it shows (above prompt, under
+  prompt, under message, above + message), and choosing one says when it
+  shows: all but the row above the prompt appear only while a read plays.
 - This session's choices last with the conversation: a resume or a
   compaction keeps them (a rewind goes back to the choices of that moment).
   Only what you changed is kept, so defaults you save later still apply to

@@ -20,6 +20,8 @@ const bandCheck = atom({ plugin: 'read-along', key: 'bandCheck' } as const, 0)
 const confirmReset = atom({ plugin: 'read-along', key: 'confirmReset' } as const, false)
 const heardWord = atom({ plugin: 'read-along', key: 'word' } as const, null)
 const ownColour = atom({ plugin: 'read-along', key: 'ownColour' } as const, null)
+const paneTab = atom({ plugin: 'read-along', key: 'paneTab' } as const, 'voice')
+const paneHelp = atom({ plugin: 'read-along', key: 'paneHelp' } as const, false)
 
 const PANE = 'read-along'
 const SPEED_STEP = 0.25
@@ -961,6 +963,8 @@ export type Paint = {
   isTextGradient?: true
   /** A background gradient whose ends want different text: each character takes the one that reads on its own colour. */
   hasTextPerColour?: true
+  /** The word's block on a gradient: each character's colour a step from the sentence's (see `liftColour`). */
+  isLifted?: true
 }
 
 /**
@@ -1022,6 +1026,101 @@ const textFor = (rgb: number[]) => {
   return (l + 0.05) / (luminance([26, 26, 26]) + 0.05) >= 1.05 / (l + 0.05) ? DARK_TEXT : LIGHT_TEXT
 }
 
+/** WCAG's contrast ratio between two colours, 1 to 21. */
+const contrast = (a: number[], b: number[]) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** sRGB to OKLab (Ottosson's), where equal steps look equally far apart, and back. */
+const toLab = (rgb: number[]): [number, number, number] => {
+  const [r = 0, g = 0, b = 0] = rgb.map(v => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]
+}
+const linearOf = ([L, a, b]: number[]): [number, number, number] => {
+  const l = ((L ?? 0) + 0.3963377774 * (a ?? 0) + 0.2158037573 * (b ?? 0)) ** 3
+  const m = ((L ?? 0) - 0.1055613458 * (a ?? 0) - 0.0638541728 * (b ?? 0)) ** 3
+  const s = ((L ?? 0) - 0.0894841775 * (a ?? 0) - 1.291485548 * (b ?? 0)) ** 3
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s]
+}
+/** Back to sRGB; a colour no screen shows loses saturation until one does, its lightness and hue kept. */
+const fromLab = ([L = 0, a = 0, b = 0]: number[]): [number, number, number] => {
+  let lin = linearOf([L, a, b])
+  for (let k = 0; k < 24 && lin.some(v => v < -0.0005 || v > 1.0005); k++) lin = linearOf([L, (a *= 0.9), (b *= 0.9)])
+  return lin.map(v => {
+    const c = Math.max(0, Math.min(1, v))
+    return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055))
+  }) as [number, number, number]
+}
+
+/** How far the word's block steps from the sentence's colour, in OKLab lightness (0 to 1). */
+const LIFT = 0.12
+/** The least contrast between the block and the sentence around it, for the block to be seen. */
+const SEEN = 1.3
+/** The least contrast the text keeps on a block (WCAG AA). */
+const READS = 4.5
+
+/**
+ * A background for the word being heard, worked out from the sentence's own:
+ * the same hue a step of lightness away and a little more saturated, so the
+ * word stands out of its sentence without the jump of swapped colours. The
+ * step goes towards the text's lightness, which reads as the colour deepened
+ * (a marker's yellow to amber, a dark red to a clearer red), unless the text
+ * would then read worse than WCAG AA: then it goes the other way, where the
+ * text only reads better. The text keeps its colour.
+ */
+export function liftColour(background: number[], text: number[]): [number, number, number] {
+  const [L, a, b] = toLab(background)
+  const towards = toLab(text)[0] >= L ? 1 : -1
+  const step = (by: number) => fromLab([Math.max(0, Math.min(1, L + by)), a * 1.15, b * 1.15])
+  const pick = (by: number) => {
+    const near = step(towards * by)
+    if (contrast(near, text) >= READS) return near
+    const far = step(-towards * by)
+    return contrast(far, text) >= contrast(near, text) ? far : near
+  }
+  // Near black a step of lightness shows less, so it grows until the block is seen.
+  let block = pick(LIFT)
+  for (const times of [1.5, 2, 3]) {
+    if (contrast(block, background) >= SEEN) break
+    block = pick(LIFT * times)
+  }
+  return block
+}
+
+/** A colour laid thinly over a ground: `share` of the colour, mixed in OKLab. */
+const tintOver = (ground: number[], colour: number[], share: number) => {
+  const g = toLab(ground)
+  const c = toLab(colour)
+  return fromLab(g.map((v, k) => v + ((c[k] ?? 0) - v) * share))
+}
+
+/**
+ * The theme's colours as the terminal draws them, read off Claude Code
+ * 2.1.353's drawing, and the ground they are drawn on: the terminal's own
+ * background, which nothing reports, so a usual one. The mod can't ask for a
+ * theme colour's value; these are for working out a colour near one. The
+ * sentence itself is still painted with the theme's name.
+ */
+type Mode = 'dark' | 'light'
+const THEME: Record<Mode, Record<string, string>> = {
+  dark: { suggestion: '#b1b9f9', permission: '#b1b9f9', subtle: '#505050', claude: '#d77757', success: '#4eba65', error: '#ff6b80', warning: '#ffc107', text: '#ffffff', inverseText: '#000000', ground: '#1e1e1e' },
+  light: { suggestion: '#4c4cee', permission: '#4c4cee', subtle: '#afafaf', claude: '#b24c33', success: '#197a3b', error: '#ab003f', warning: '#804c00', text: '#000000', inverseText: '#ffffff', ground: '#ffffff' },
+}
+/** The terminal's sixteen by name, near enough to work a tint out from. */
+const BASIC: Record<string, string> = { black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5', gray: '#808080', grey: '#808080' }
+/** A colour's value where it can be known: a hex colour, a theme colour in this mode, one of the terminal's by name. */
+const valueOf = (colour: string | undefined, mode: Mode) => {
+  const name = (colour ?? '').trim()
+  const bare = name.toLowerCase().replace(/^ansi:/, '')
+  return rgbOf(name) ?? (hasOwn(THEME[mode], name) ? rgbOf(THEME[mode][name] ?? '') : undefined) ?? (hasOwn(BASIC, bare) ? rgbOf(BASIC[bare] ?? '') : undefined)
+}
+/** Whether the theme is a light one; `dark` until the settings say (see `loadMode`). */
+let themeMode: Mode = 'dark'
+
 /**
  * A colour setting read: a name from COLOURS, or a colour of one's own, a
  * theme colour's name or a raw one (`#7d1010`, `yellow`), optionally with the
@@ -1065,20 +1164,51 @@ export function sentencePaint(style: HighlightStyle, colour: string): Paint {
   return backgroundOf(c)
 }
 
+/** How much of the colour a word's block holds where the sentence has no background of its own. */
+const TINT = 0.38
+
 /**
  * The paint of the word being heard, inside the sentence's: underlined or
- * bold on top of the sentence's own paint, or a `block` of colour. A mark the
- * sentence carries already (an underline in an underlined sentence) would
- * not show, so the word is a block then. In a sentence that is on the colour
- * a block swaps the colour and its text; elsewhere it is the colour as a
- * background.
+ * bold on top of the sentence's own paint, or a `block`. A mark the sentence
+ * carries already (an underline in an underlined sentence) would not show,
+ * so the word is a block then.
+ *
+ * A block is worked out to be seen without pulling the eye from the line. In
+ * a sentence on a colour it is that colour a step away (`liftColour`), the
+ * text as it was. Elsewhere it is the colour laid thinly over what is behind
+ * the sentence: the terminal's background, or with `reverse` the text's
+ * colour, which is the background there. The text on it is dark or light,
+ * whichever reads better. A colour whose value can't be known (a name the
+ * terminal alone resolves) leaves the plain block: the colour as it is.
  */
-export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string): Paint | undefined {
+export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string, mode: Mode = 'dark'): Paint | undefined {
   if (mark === 'off') return undefined
   const sentence = sentencePaint(style, colour)
   if (mark === 'underline' && style !== 'underline') return { ...sentence, underline: true }
   if (mark === 'bold' && style !== 'bold') return { ...sentence, weight: 'bold' }
-  return style === 'background' ? { ...sentence, inverse: true } : backgroundOf(parseColour(colour))
+  const c = parseColour(colour)
+  if (style === 'background') {
+    if (sentence.gradient) return { ...sentence, isLifted: true }
+    const ground = valueOf(sentence.backgroundColor, mode)
+    // Unknown: the sentence's own colours, the word underlined and bold in them.
+    if (!ground) return { ...sentence, underline: true, weight: 'bold' }
+    const text = valueOf(sentence.color, mode) ?? rgbOf(textFor(ground)) ?? [0, 0, 0]
+    return { backgroundColor: hexOf(liftColour(ground, text)), color: hexOf(text) }
+  }
+  const { gradient: _g, isTextGradient: _t, color: _c, ...marks } = sentence // the sentence's underline or bold stays on the word
+  const own = c.stops.length > 1 ? rgbOf(gradientAt(c.stops, 0.5)) : valueOf(c.stops[0], mode)
+  const behind = rgbOf(THEME[mode][style === 'reverse' ? 'text' : 'ground'] ?? '')
+  if (!own || !behind) return backgroundOf(c)
+  // Reversed, the sentence is on the terminal's own text colour, which may be greyer than the theme's: more of the colour there.
+  const block = tintOver(behind, own, style === 'reverse' ? 2 * TINT : TINT)
+  const { inverse: _i, ...kept } = marks
+  // A mid-tone reads poorly under dark and light text alike: it moves off the text's lightness until the text reads.
+  const text = rgbOf(textFor(block)) ?? [0, 0, 0]
+  const [L, a, b] = toLab(block)
+  const away = toLab(text)[0] >= L ? -1 : 1
+  let fit = block
+  for (let k = 1; k <= 12 && contrast(fit, text) < READS; k++) fit = fromLab([Math.max(0, Math.min(1, L + away * 0.02 * k)), a, b])
+  return { ...kept, backgroundColor: hexOf(fit), color: hexOf(text) }
 }
 
 /**
@@ -1105,12 +1235,16 @@ export function gradientAt(stops: string[], t: number): string {
 }
 
 /** The Paint as Text props at `t` along the sentence, 0 to 1. */
-export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, ...rest }: Paint, t: number) => {
+export const paintAt = ({ gradient, hasTextPerColour, isTextGradient, isLifted, ...rest }: Paint, t: number, mode: Mode = themeMode) => {
   if (!gradient) return rest
   const at = gradientAt(gradient, t)
   if (isTextGradient) return { ...rest, color: at }
-  const rgb = hasTextPerColour ? rgbOf(at) : undefined
-  return { ...rest, backgroundColor: at, ...(rgb ? { color: textFor(rgb) } : {}) }
+  const rgb = rgbOf(at)
+  if (isLifted && rgb) {
+    const text = (hasTextPerColour ? undefined : valueOf(rest.color, mode)) ?? rgbOf(textFor(rgb)) ?? [0, 0, 0]
+    return { ...rest, backgroundColor: hexOf(liftColour(rgb, text)), color: hexOf(text) }
+  }
+  return { ...rest, backgroundColor: at, ...(hasTextPerColour && rgb ? { color: textFor(rgb) } : {}) }
 }
 
 /**
@@ -1126,7 +1260,7 @@ const wordMark = (): WordMark => WORD_MARKS.find(mark => mark === str('highlight
 const readLook = (): ReadLook => {
   const { style, colour } = chosenHighlight()
   const mark = str('highlightMark', 'none')
-  const word = wordPaint(wordMark(), style, colour)
+  const word = wordPaint(wordMark(), style, colour, themeMode)
   return {
     paint: sentencePaint(style, colour),
     ...(word ? { word } : {}),
@@ -1816,7 +1950,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>): Promise<RenderEle
           </Text>
         </Text>
         <Button key="last" hotkey="r" label="▶ last reply" onPress={() => readLast($)} />
-        <Button key="settings" hotkey="o" label="settings" onPress={() => $.ui.open({ id: PANE, title: 'Read-along' })} />
+        <Button key="settings" hotkey="o" label="settings" onPress={() => openPane($)} />
       </Box>
     )
   }
@@ -1904,6 +2038,7 @@ export const register: Register = (on, options) => {
     wordTicker?.cancel()
     wordTicker = $.clock.every(WORD_EVERY, () => wordTick($))
     void loadOwnColour($)
+    void loadMode($)
     checkBandSoon()
     $.ui.status(undefined) // read-along pins no status line; clear one an older version left
     // Start the service and load the voices now, so the first read starts at once.
@@ -2069,7 +2204,7 @@ async function runCommand($: $, args: string): Promise<{ text: string }> {
   switch (verb) {
     case '':
     case 'settings': {
-      const opened = await $.ui.open({ id: PANE, title: 'Read-along' })
+      const opened = await openPane($)
       return { text: opened.isPlaced ? 'Read-along settings opened.' : `The settings pane can't open here (${opened.reason}). The same settings are in /config, and as commands: /read-along help.` }
     }
     case 'help':
@@ -2195,6 +2330,21 @@ async function rememberOwn($: $, colour: string) {
   }
 }
 
+/**
+ * Learns whether the theme is a light one (its name says: `light`,
+ * `light-daltonized`), for the word's block: when the session starts and
+ * each time the settings open.
+ */
+async function loadMode($: $) {
+  try {
+    const theme = (await $.config.list()).find(row => row.key === 'theme')
+    const mode: Mode = String(theme?.value ?? '').toLowerCase().includes('light') ? 'light' : 'dark'
+    themeMode = mode
+  } catch {
+    // a dark theme is assumed
+  }
+}
+
 async function loadOwnColour($: $) {
   try {
     const kept = await $.store.get('ownColour')
@@ -2268,69 +2418,117 @@ async function setColour($: $, value: string, isTyped = true) {
 /** A sample read in the settings pane: its middle sentence is the one heard, `being` the word. */
 const SAMPLE = 'The sentence before. The sentence being read, with **bold** and `code` in it. The next one waits.'
 
+/** The settings pane's tabs: one group of settings shows at a time. */
+const TABS = [
+  ['voice', 'Voice'],
+  ['auto', 'Auto-read'],
+  ['look', 'Look'],
+] as const
+
+/** Where the player shows, as the pane names each `player` choice. */
+const PLAYERS: Record<string, string> = { band: 'above prompt', hint: 'under prompt', message: 'under message', 'band+message': 'above + message' }
+/** What choosing each says, since all but the band show only while a read plays. */
+const PLAYER_SAYS: Record<string, string> = {
+  band: 'a row above the prompt, always there',
+  hint: 'on the line under the prompt, while a read plays',
+  message: 'under the message being read, while it plays',
+  'band+message': 'a row above the prompt, and under the message while it plays',
+}
+
+async function setPlayer($: $, value: string) {
+  if (await setOption($, 'player', value)) $.ui.toast(`Read-along player: ${PLAYER_SAYS[value] ?? value}.`)
+}
+
+/** Opens the settings, the theme read again first: it may have changed since the session started. */
+async function openPane($: $) {
+  await loadMode($)
+  return $.ui.open({ id: PANE, title: 'Read-along' })
+}
+
+/** What the pane's rows are built with: a label in its own column, the choices beside it, and help that shows on asking. */
+function paneKit($: $, e: RenderInput<'Pane'>, labelWidth: number, isHelp: boolean) {
+  const { Box, Text } = $.ui.resolve(e)
+  return {
+    pick: (isOn: boolean) => (isOn ? ('primary' as const) : undefined),
+    row: (key: string, label: string, choices: RenderElement[]) => (
+      <Box key={`row-${key}`}>
+        <Box width={labelWidth} flexShrink={0}>
+          <Text>{label}</Text>
+        </Box>
+        <Box columnGap={1} flexWrap="wrap" flexGrow={1} flexShrink={1}>
+          {choices}
+        </Box>
+      </Box>
+    ),
+    help: (key: string, text: string): RenderElement[] =>
+      isHelp
+        ? [
+            <Box key={`help-${key}`} paddingLeft={labelWidth}>
+              <Text dimColor>{text}</Text>
+            </Box>,
+          ]
+        : [],
+  }
+}
+
 /**
- * The settings pane's highlight rows, each saved at once, over a sample
- * drawn as a read is: the sentence's style; the colour, by name or one's
- * own (typed, and offered again after another is chosen); the mark on the
- * word being heard; the mark beside the line; the dimming.
+ * The Look tab, each choice saved at once, under a sample drawn as a read
+ * is: the sentence's style; the colour, by name or one's own (typed, and
+ * offered again after another is chosen); the mark on the word being heard;
+ * the mark beside the line; the dimming; where the player shows.
  */
-async function highlightRows($: $, e: RenderInput<'Pane'>): Promise<RenderElement> {
+async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<RenderElement[]> {
   const ui = $.ui.resolve(e)
   const { Box, Text, Button, Input } = ui
+  const { pick, row, help } = paneKit($, e, 14, isHelp)
   const look = readLook()
   const { style, colour } = chosenHighlight()
   const named = hasOwn(COLOURS, colour.trim().toLowerCase()) ? colour.trim().toLowerCase() : null
   const own = named === null ? colour.trim() : await read($, ownColour)
-  const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
   const from = SAMPLE.indexOf('The sentence being')
   const to = SAMPLE.indexOf(' The next')
   const word = SAMPLE.indexOf('being')
   const runs = inlineRuns(SAMPLE, 0, SAMPLE.length, { start: from, end: to }, look.word ? { start: word, end: word + 'being'.length } : undefined)
   const count = runs.filter(r => r.isRead).reduce((n, r) => n + graphemes(r.text).length, 0)
-  const frame = boxFrame(look)
-  const row = (label: string, buttons: RenderElement[]) => (
-    <Box columnGap={1} flexWrap="wrap">
-      <Text dimColor>{label}</Text>
-      {buttons}
-    </Box>
-  )
-  return (
-    <Box key="look" flexDirection="column">
-      <Text weight="bold">Highlight</Text>
-      {row('Sentence:', STYLES.map(v => <Button key={`style-${v}`} label={v} variant={pick(style === v)} onPress={() => setStyle($, v)} />))}
-      {row(style === 'reverse' || style === 'none' ? `Colour (with ${style}, for the line's mark and the word's block):` : 'Colour:', [
-        ...Object.keys(COLOURS).map(v => <Button key={`colour-${v}`} label={v} variant={pick(named === v)} onPress={() => setColour($, v)} />),
-        ...(own ? [<Button key="colour-own" label={`yours: ${own}`} variant={pick(named === null)} onPress={() => setColour($, own, false)} />] : []),
-      ])}
-      <Input key="colour-new" label="Your own colour" placeholder="#7d1010, or #7d1010/#ffffff to set the text's colour too" submitLabel="use" onSubmit={value => setColour($, value)} />
-      {row('Word being heard:', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />))}
-      {row('Line:', (['none', 'bar', 'box'] as const).map(v => <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => setOption($, 'highlightMark', v)} />))}
-      {row('Dim the rest:', (['off', 'on'] as const).map(v => <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => setOption($, 'dimRest', v === 'on')} />))}
-      <Box marginTop={1} paddingLeft={2}>
-        <Box flexGrow={1} flexShrink={1} {...frame}>
-          {markBar(ui, look)}
-          <Text>{paintRuns(ui, runs, look, k => (count > 1 ? k / (count - 1) : 0))}</Text>
-        </Box>
+  return [
+    <Box key="sample" paddingLeft={2} marginBottom={1}>
+      <Box flexGrow={1} flexShrink={1} {...boxFrame(look)}>
+        {markBar(ui, look)}
+        <Text>{paintRuns(ui, runs, look, k => (count > 1 ? k / (count - 1) : 0))}</Text>
       </Box>
-    </Box>
-  )
+    </Box>,
+    row('style', 'Sentence', STYLES.map(v => <Button key={`style-${v}`} label={v} variant={pick(style === v)} onPress={() => setStyle($, v)} />)),
+    ...help('style', 'How the sentence being heard is marked. reverse swaps the text and its background, and takes no colour.'),
+    row('colour', 'Colour', [
+      ...Object.keys(COLOURS).map(v => <Button key={`colour-${v}`} label={v} variant={pick(named === v)} onPress={() => setColour($, v)} />),
+      ...(own ? [<Button key="colour-own" label={`yours: ${own}`} variant={pick(named === null)} onPress={() => setColour($, own, false)} />] : []),
+    ]),
+    ...help('colour', 'sunset, ocean and aurora are gradients. With reverse or none, the colour is still the bar, the box and the word block.'),
+    <Box key="row-own" paddingLeft={14}>
+      <Input key="colour-new" label="Your own" placeholder="#7d1010 or #7d1010/#ffffff" submitLabel="use" onSubmit={value => setColour($, value)} />
+    </Box>,
+    ...help('own', 'A hex colour; after a slash, the colour of the text on it.'),
+    row('word', 'Word', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />)),
+    ...help('word', "The word being heard. block is a shade of the sentence's colour, picked to show without glare."),
+    row('mark', 'Line', (['none', 'bar', 'box'] as const).map(v => <Button key={`mark-${v}`} label={v} variant={pick(look.mark === v)} onPress={() => setOption($, 'highlightMark', v)} />)),
+    ...help('mark', 'A bar beside the line being read, or a box around it.'),
+    row('dim', 'Dim the rest', (['off', 'on'] as const).map(v => <Button key={`dim-${v}`} label={v} variant={pick(look.dim === (v === 'on'))} onPress={() => setOption($, 'dimRest', v === 'on')} />)),
+    <Box key="row-player-gap" marginTop={1}>
+      {row('player', 'Player', Object.keys(PLAYERS).map(v => <Button key={`player-${v}`} label={PLAYERS[v] ?? v} variant={pick(playerAt() === v)} onPress={() => setPlayer($, v)} />))}
+    </Box>,
+    ...help('player', `Where the progress and controls show. Now: ${PLAYER_SAYS[playerAt()] ?? playerAt()}.`),
+    ...help('look', 'These are saved as you choose. Icons and the message buttons are in /config under read-along.'),
+  ]
 }
 
-/**
- * The settings pane: the read's state on top, the settings in the middle,
- * which scroll where the pane is shorter, and the buttons that act at the bottom.
- */
-async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement> {
-  saw(e)
+/** The Voice tab: a voice for each language in use, speed, volume, and other apps' volume. */
+async function voiceTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boolean): Promise<RenderElement[]> {
   const { Box, Text, Button } = $.ui.resolve(e)
-  const s = await settings($)
-  const status = await read($, now)
+  const { pick, row, help } = paneKit($, e, 14, isHelp)
   const info = await read($, machine)
   const open = await read($, browsing)
   const all = (await read($, installed)) ?? []
-  const isAsking = await read($, confirmReset)
   const lists = favourites()
-  const pick = (isOn: boolean) => (isOn ? ('primary' as const) : undefined)
   // Main, plus every group with a voice set; the rest are a click away.
   const shown = [...new Set(['main', ...Object.keys(lists), ...Object.keys(s.voices)])].filter(g => hasOwn(GROUPS, g))
   const others = Object.keys(GROUPS).filter(g => !shown.includes(g))
@@ -2338,122 +2536,99 @@ async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement
     await loadVoices($)
     await update($, browsing, b => (b === group ? null : group))
   }
+  return [
+    ...shown.flatMap(group => {
+      const chosen = s.voices[group] ?? 'auto'
+      const options = [...new Set(['auto', ...(lists[group] ?? []), chosen])]
+      const more = open === group ? voicesFor(all, group, info).filter(v => !options.includes(v.id)) : []
+      return [
+        row(`group-${group}`, group === 'main' ? 'Voice' : (GROUPS[group] ?? group), [
+          ...options.map(v => <Button key={`${group}-${v}`} label={voiceName(v, true)} variant={pick(v === chosen)} onPress={() => setVoice($, group, v)} />),
+          <Button key={`${group}-more`} label={open === group ? 'fewer' : 'more…'} onPress={() => toggle(group)} />,
+        ]),
+        ...voiceRows(more).map(([label, list]) => (
+          <Box key={`${group}-list-${label}`} columnGap={1} flexWrap="wrap" paddingLeft={14}>
+            <Text dimColor>{label}:</Text>
+            {list.map(v => (
+              <Button key={`${group}-all-${v.id}`} label={voiceLabel(v.id)} onPress={() => setVoice($, group, v.id)} />
+            ))}
+          </Box>
+        )),
+      ]
+    }),
+    ...help('voice', `auto is the best voice installed${info?.auto ? ` (here: ${voiceName(info.auto, true)})` : ''}. more… lists every voice for the language.`),
+    ...(others.length ? [row('add', 'Add language', others.map(g => <Button key={`add-${g}`} label={GROUPS[g] ?? g} onPress={() => setVoice($, g, 'auto')} />))] : []),
+    ...help('add', 'Text in that language is then read by a voice of its own.'),
+    <Box key="row-speed-gap" marginTop={1}>
+      {row('speed', 'Speed', [<Button key="slower" label="−" onPress={() => setSpeed($, { by: -SPEED_STEP })} />, <Text>{s.speed}×</Text>, <Button key="faster" label="+" onPress={() => setSpeed($, { by: SPEED_STEP })} />])}
+    </Box>,
+    row('volume', 'Volume', [<Button key="quieter" label="−" onPress={() => setVolume($, { by: -VOLUME_STEP })} />, <Text>{s.volume}%</Text>, <Button key="louder" label="+" onPress={() => setVolume($, { by: VOLUME_STEP })} />]),
+    ...(info?.canDuck
+      ? [
+          row('duck', 'Other apps', DUCK_LEVELS.map(v => <Button key={`duck-${v}`} label={v === 'off' ? 'as they are' : `to ${v}`} variant={pick(s.duckOthers === v)} onPress={() => setDuck($, v)} />)),
+          ...help('duck', "Other apps' volume while a read plays."),
+        ]
+      : []),
+  ]
+}
+
+/** The Auto-read tab: what is read without asking, and how numbers are said. */
+function autoTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boolean): RenderElement[] {
+  const { Button } = $.ui.resolve(e)
+  const { pick, row, help } = paneKit($, e, 18, isHelp)
+  const onOff = (key: string, isOn: boolean, set: (isOn: boolean) => Promise<unknown>) =>
+    (['off', 'on'] as const).map(v => <Button key={`${key}-${v}`} label={v} variant={pick(isOn === (v === 'on'))} onPress={() => set(v === 'on')} />)
+  return [
+    row('replies', "Claude's replies", ['off', 'final', 'all'].map(v => <Button key={`replies-${v}`} label={v} variant={pick(s.autoReadReplies === v)} onPress={() => setSettings($, { autoReadReplies: v })} />)),
+    ...help('replies', "final: the last message of Claude's turn. all: each message as it comes."),
+    row('thinking', 'Thinking updates', onOff('thinking', s.readThinking, isOn => setSettings($, { readThinking: isOn }))),
+    ...help('thinking', 'Read too, when replies are on all.'),
+    row('mine', 'My messages', onOff('mine', s.autoReadMine, isOn => setSettings($, { autoReadMine: isOn }))),
+    row('waiting', 'Permission asks', onOff('waiting', s.sayWaiting, isOn => setSettings($, { sayWaiting: isOn }))),
+    ...help('waiting', 'Says aloud when Claude waits for your permission.'),
+    row('words', 'Numbers as words', onOff('words', s.rewriteForSpeech, isOn => setSettings($, { rewriteForSpeech: isOn }))),
+    ...help('words', 'Claude Haiku is asked how to say each message\'s numbers, versions and symbols before it is read. That uses a little of your Claude usage and adds a second or two. The speech is still made on this machine.'),
+  ]
+}
+
+/**
+ * The settings pane: the read's state and the tabs on top, the chosen tab's
+ * settings in the middle, which scroll where the pane is shorter, and the
+ * buttons that act at the bottom. `?` shows a line of help under each row.
+ */
+async function settingsPane($: $, e: RenderInput<'Pane'>): Promise<RenderElement> {
+  saw(e)
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const s = await settings($)
+  const status = await read($, now)
+  const tab = await read($, paneTab)
+  const isHelp = await read($, paneHelp)
+  const isAsking = await read($, confirmReset)
+  const rows = tab === 'look' ? await lookTab($, e, isHelp) : tab === 'auto' ? autoTab($, e, s, isHelp) : await voiceTab($, e, s, isHelp)
 
   return (
     <Box flexDirection="column" rowGap={1}>
-      <Text dimColor>
-        {status ? `${status.state} · ${status.label ?? ''} · ${clock(status.position)} of ${clock(status.total)}` : 'Not reading.'}
-        {info?.auto ? `   auto voice here: ${voiceName(info.auto, true)}` : ''}
-      </Text>
-      <Box flexDirection="column" rowGap={1} overflowY="scroll">
-        {shown.map(group => {
-          const chosen = s.voices[group] ?? 'auto'
-          const options = [...new Set(['auto', ...(lists[group] ?? []), chosen])]
-          const more = open === group ? voicesFor(all, group, info).filter(v => !options.includes(v.id)) : []
-          return (
-            <Box key={`group-${group}`} flexDirection="column">
-              <Text weight="bold">{group === 'main' ? 'Voice' : `${GROUPS[group]} voice`}</Text>
-              <Box columnGap={1} flexWrap="wrap">
-                {options.map(v => (
-                  <Button key={`${group}-${v}`} label={voiceName(v, true)} variant={pick(v === chosen)} onPress={() => setVoice($, group, v)} />
-                ))}
-                <Button key={`${group}-more`} label={open === group ? 'fewer' : 'more…'} onPress={() => toggle(group)} />
-              </Box>
-              {voiceRows(more).map(([label, list]) => (
-                <Box key={`${group}-list-${label}`} columnGap={1} flexWrap="wrap">
-                  <Text dimColor>{label}:</Text>
-                  {list.map(v => (
-                    <Button key={`${group}-all-${v.id}`} label={voiceLabel(v.id)} onPress={() => setVoice($, group, v.id)} />
-                  ))}
-                </Box>
-              ))}
-            </Box>
-          )
-        })}
-        <Box columnGap={1} flexWrap="wrap">
-          <Text dimColor>Other languages:</Text>
-          {others.map(g => (
-            <Button key={`add-${g}`} label={GROUPS[g] ?? g} onPress={() => setVoice($, g, 'auto')} />
-          ))}
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Speed</Text>
-          <Button key="slower" label="−" onPress={() => setSpeed($, { by: -SPEED_STEP })} />
-          <Text>{s.speed}×</Text>
-          <Button key="faster" label="+" onPress={() => setSpeed($, { by: SPEED_STEP })} />
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Volume</Text>
-          <Button key="quieter" label="−" onPress={() => setVolume($, { by: -VOLUME_STEP })} />
-          <Text>{s.volume}%</Text>
-          <Button key="louder" label="+" onPress={() => setVolume($, { by: VOLUME_STEP })} />
-        </Box>
-        {info?.canDuck
-          ? [
-              <Box key="duck" columnGap={1}>
-                <Text weight="bold">Lower other apps while reading</Text>
-                {DUCK_LEVELS.map(v => (
-                  <Button key={`duck-${v}`} label={v === 'off' ? 'off' : `to ${v}`} variant={pick(s.duckOthers === v)} onPress={() => setDuck($, v)} />
-                ))}
-              </Box>,
-            ]
-          : []}
-        <Box columnGap={1}>
-          <Text weight="bold">Auto-read replies</Text>
-          {['off', 'final', 'all'].map(v => (
-            <Button key={`replies-${v}`} label={v} variant={pick(s.autoReadReplies === v)} onPress={() => setSettings($, { autoReadReplies: v })} />
-          ))}
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Auto-read my messages</Text>
-          {(['off', 'on'] as const).map(v => (
-            <Button key={`mine-${v}`} label={v} variant={pick(s.autoReadMine === (v === 'on'))} onPress={() => setSettings($, { autoReadMine: v === 'on' })} />
-          ))}
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Read thinking updates</Text>
-          {(['off', 'on'] as const).map(v => (
-            <Button key={`thinking-${v}`} label={v} variant={pick(s.readThinking === (v === 'on'))} onPress={() => setSettings($, { readThinking: v === 'on' })} />
-          ))}
-          <Text dimColor>with auto-read all</Text>
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Say numbers and symbols as words</Text>
-          {(['off', 'on'] as const).map(v => (
-            <Button key={`words-${v}`} label={v} variant={pick(s.rewriteForSpeech === (v === 'on'))} onPress={() => setSettings($, { rewriteForSpeech: v === 'on' })} />
-          ))}
-        </Box>
-        <Text dimColor>
-          Optional, off by default. When on, each message is sent once to Claude Haiku through this session before it is read, to learn how to say its numbers, versions and symbols. That uses a little of your Claude usage and adds a second or two before reading starts. Speech itself is still made on this machine.
-        </Text>
-        <Box columnGap={1}>
-          <Text weight="bold">Say when Claude waits for your permission</Text>
-          {(['off', 'on'] as const).map(v => (
-            <Button key={`waiting-${v}`} label={v} variant={pick(s.sayWaiting === (v === 'on'))} onPress={() => setSettings($, { sayWaiting: v === 'on' })} />
-          ))}
-        </Box>
-        <Box columnGap={1}>
-          <Text weight="bold">Player</Text>
-          {['band', 'hint', 'message', 'band+message'].map(v => (
-            <Button key={`player-${v}`} label={v} variant={pick(playerAt() === v)} onPress={() => $.config.set({ key: 'read-along.player', value: v })} />
-          ))}
-        </Box>
-        {await highlightRows($, e)}
-        <Text dimColor>
-          Choices here last for this conversation, a resume included, until you save them; the player and the highlight are saved at once. Voice lists, icons and the message buttons are in /config under read-along. /read-along reset defaults puts the saved settings back to the plugin's own. /read-along doctor checks this machine.
-        </Text>
+      <Box columnGap={1} flexWrap="wrap">
+        {TABS.map(([id, label]) => (
+          <Button key={`tab-${id}`} label={label} variant={tab === id ? 'primary' : undefined} onPress={() => update($, paneTab, () => id)} />
+        ))}
+        <Button key="help" label={isHelp ? 'hide help' : '?'} onPress={() => update($, paneHelp, on => !on)} />
       </Box>
-      <Box columnGap={1}>
+      <Box flexDirection="column" overflowY="scroll">
+        {rows}
+      </Box>
+      <Text dimColor>{status ? `${status.state} · ${status.label ?? ''} · ${clock(status.position)} of ${clock(status.total)}` : 'Not reading.'}</Text>
+      <Box columnGap={1} flexWrap="wrap">
         <Button key="read-last" label="▶ read last reply" onPress={() => readLast($)} />
         <Button key="stop" label="■ stop" onPress={() => control($, 'stop')} />
+        {tab === 'look'
+          ? []
+          : [<Button key="save" variant="primary" label="save as defaults" onPress={async () => $.ui.toast(await saveDefaults($))} />, <Button key="reset" label="reset…" onPress={() => update($, confirmReset, () => true)} />]}
       </Box>
-      <Box columnGap={1}>
-        <Button key="save" variant="primary" label="save as defaults" onPress={async () => $.ui.toast(await saveDefaults($))} />
-        <Button key="reset" label="reset…" onPress={() => update($, confirmReset, () => true)} />
-      </Box>
-      {isAsking
+      {tab !== 'look' && isHelp ? [<Text key="help-save" dimColor>Voice and Auto-read choices last for this conversation; save as defaults keeps them. /read-along reset defaults goes back to the plugin's own.</Text>] : []}
+      {isAsking && tab !== 'look'
         ? [
-            <Box key="reset-ask" columnGap={1}>
+            <Box key="reset-ask" columnGap={1} flexWrap="wrap">
               <Text>Reset this session's choices to your saved defaults?</Text>
               <Button
                 key="reset-yes"

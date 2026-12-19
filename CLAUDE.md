@@ -102,6 +102,13 @@ that have one.
   is why marks are checked against the speech's length. The mod keeps the
   word in its own `$.state` value, read only by the row being read, and
   asks for it on a second clock (140 ms) that runs only while a read plays.
+- A mod can't ask what a theme colour's value is. The word's block is worked
+  out in OKLab from a table of the dark and light themes' colours, read off
+  the drawing in 2.1.353 (`THEME` in register.tsx), and the theme's name
+  from `$.config.list()`. Re-read them with a mod that draws each name as a
+  background, captured with `tmux capture-pane -e` in true colour.
+- The settings pane's buttons take a click: in tmux, send an SGR mouse press
+  and release (`\e[<0;COL;ROWM` then `…m`) to press one in a test session.
 - Inside tmux Claude Code draws 256 colours unless
   `CLAUDE_CODE_TMUX_TRUECOLOR=1` is set (found in 2.1.352), so a gradient is
   a few blocks there. A terminal with no bold weight installed for its font

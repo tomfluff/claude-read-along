@@ -183,8 +183,9 @@ repository and run `claude plugin validate .` in it.
   reply, `o` settings. While something is read, `ctrl+x p` pauses and
   resumes and `ctrl+x s` stops, from the prompt, a pane or the band (not
   while a question, menu or dialog of Claude Code's own is open).
-- **`/read-along`** opens the settings: a voice per language, speed, volume,
-  auto-read and the player's place. Changes last for the conversation (a
+- **`/read-along`** opens the settings, in three tabs: Voice (a voice per
+  language, speed, volume), Auto-read, and Look (the highlight and the
+  player's place). `?` shows a line of help under each setting. Changes last for the conversation (a
   resume or a compaction keeps them); **save as defaults** keeps them for new
   ones.
 
@@ -224,11 +225,11 @@ All in `/config` under read-along.
 | Read code blocks | off | Off says "code block" instead. |
 | Highlight style | `reverse` | How the sentence being read is marked: `background` (on the highlight colour), `underline` or `bold` (the text in that colour), `reverse` (swaps text and background colours, which works on any theme and takes no colour), or `none`. The settings pane shows each on a sample. |
 | Highlight colour | `accent` | The colour the style uses. `accent`, `soft`, `orange`, `green`, `red` and `plain` are your theme's colours; `marker` is a yellow highlighter; `sunset`, `ocean` and `aurora` are gradients. Or a colour of your own, typed in the settings pane or with `/read-along highlight`: `#7d1010`, `#7d1010/#ffffff` (the text's colour too), `#ff5f6d>#ffc371` (a gradient). The pane keeps your own colour on offer after you pick another. |
-| Mark the word being heard | off | `underline` or `bold` on top of the sentence's look, or `block`, the word on a block of colour. See [the word being heard](#the-word-being-heard). |
+| Mark the word being heard | off | `underline` or `bold` on top of the sentence's look, or `block`, the word on a shade of the sentence's colour. See [the word being heard](#the-word-being-heard). |
 | Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
 | Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
 | Message buttons | hover | `hover`, `glyph` (only over a ♪ at the message's right; no flashing while scrolling), `always`, `off`. |
-| Player | band | `band` above the prompt, `hint` (dim text under the prompt), `message` (under the message being read), `band+message`. |
+| Player | band | Where the progress and controls show: `band`, a row above the prompt that is always there; `hint`, dim text on the line under the prompt; `message`, under the message being read; `band+message`, both. `hint` and `message` show only while a read plays. The pane names them above prompt, under prompt, under message, and above + message. |
 | Icons | text | `nerd` for Nerd Font media icons. |
 | Lower other apps while reading | off | WSL only for now: turns music and browsers down while speaking. |
 
@@ -267,6 +268,14 @@ from the sound: where the speech starts and ends, the pauses at commas, and
 each word's length. Measured against word-by-word alignment of 24 sentences,
 that guess was on the right word or the one beside it 92% of the time, so
 expect the mark to run a word early or late now and then with those voices.
+
+A `block` is worked out from the colours in use, to be seen without pulling
+the eye off the line. In a sentence on a background it is that colour a step
+lighter or darker, whichever keeps the text easy to read (a dark red turns a
+clearer red, a marker's yellow turns amber); the text keeps its colour. With
+the other styles it is the highlight colour laid thinly over the terminal's
+background. For a colour named after your theme, read-along works from the
+colours Claude Code's dark and light themes draw.
 
 Japanese, Chinese, Thai and other scripts written without spaces have no
 spaces to tell the words by: there the mark moves only with a voice that
