@@ -153,7 +153,7 @@
     "player": {
       "type": "string",
       "title": "Player",
-      "description": "Where the player shows, any of these joined by +: band, a row above the prompt; hint, a short player at the end of the line under the prompt; message, a row under the message being read while it plays. For example band+message. none hides all three. The settings pane's Player tab turns each on or off.",
+      "description": "Where the player shows, any of these joined by +: band, a row above the prompt; hint, a short player at the end of the line under the prompt; message, a row of buttons under every message, with the progress on the one being read. For example band+message. none hides all three. The settings pane's Player tab turns each on or off.",
       "default": "band"
     },
     "icons": {

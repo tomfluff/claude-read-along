@@ -49,7 +49,9 @@
   was dim text that showed only during a read. The row above the prompt
   carries the voice and the speed while nothing plays too. The message
   buttons (hover, glyph, always, off) are in the same tab. `band+message`
-  and the other old values still work.
+  and the other old values still work. Under message is now a row of
+  buttons under every message, with the progress on the one being read; it
+  showed only on that one, while it played.
 - Message buttons set to `always` keep play and restart at the top-right
   corner of every message, where `hover` and `glyph` show theirs; they were
   a row under every message.

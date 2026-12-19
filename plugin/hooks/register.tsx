@@ -1886,7 +1886,10 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // While the row under the message carries the controls, the copies that
   // show on hover are left out: a surface finds a button by its key, and
   // refuses a press on one drawn twice.
-  const isUnder = status !== null && showsUnderMessage(e.surface)
+  // With the player under the message on, every message has the row: its
+  // buttons, and on the message being read its progress too.
+  const isRowAlways = shows('message')
+  const isUnder = isRowAlways || (status !== null && showsUnderMessage(e.surface))
 
   // `hover`: the buttons over the message's top-right corner while the pointer
   // is anywhere on the message. They can flash as messages scroll under a
@@ -1939,7 +1942,7 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     )
     return { below: progress, gutter, overlay }
   }
-  return { below: form === 'always' && !isPinned ? controls : null, gutter, overlay }
+  return { below: isRowAlways || (form === 'always' && !isPinned) ? controls : null, gutter, overlay }
 }
 
 function wrap($: $, e: MessageEvent, inner: RenderElement, { below, gutter, overlay }: MessageExtras): RenderElement {
@@ -2589,7 +2592,7 @@ const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under 
 const PLACE_SAYS: Record<Place, string> = {
   band: 'a row above the prompt, always there',
   hint: 'at the end of the line under the prompt, always there',
-  message: 'a row under the message being read, while it plays',
+  message: 'a row of buttons under every message, with the progress on the one being read',
 }
 
 /** Turns one of the player's places on or off, the others as they are. */

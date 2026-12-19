@@ -1287,6 +1287,14 @@ test('with the player under the message, each button is drawn once', { options: 
   expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)
 })
 
+test('the player under the message is a row of buttons under every message, the hover copies left out', { options: { player: 'message' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm8' })
+  const drawn = JSON.stringify(await ui.drawn())
+  for (const key of ['m8-play', 'm8-restart', 'm8-faster', 'm8-voice']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
+  expect(drawn).not.toContain('"display":"none"') // no pointer needed
+})
+
 test('buttons: always stay at the corner of the message being read, beside the row under it', { options: { player: 'band+message', buttons: 'always' } }, async ($, on) => {
   const drawn = await mountReading($, on, 'One. Two.', 'One.', 'pin')
   for (const key of ['pin-pin-play', 'pin-pin-restart', 'pin-pin-stop', 'pin-play', 'pin-stop']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
