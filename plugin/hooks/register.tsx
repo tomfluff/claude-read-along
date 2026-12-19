@@ -1891,10 +1891,22 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // `hover`: the buttons over the message's top-right corner while the pointer
   // is anywhere on the message. They can flash as messages scroll under a
   // resting pointer; `glyph` avoids that by hovering a ♪ alone.
+  // `always`: play and restart stay at that corner on every message, with no
+  // pointer needed. Only those two (and stop, on the message being read), so
+  // little of a long first line is covered; the speed and the voice are in the
+  // player. The phone lays nothing over a message, so there the buttons go
+  // under it.
+  const isPinned = form === 'always' && e.surface !== 'mobile'
   const overlay =
     form === 'hover' && !isUnder ? (
       <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
         {controls}
+      </Box>
+    ) : isPinned && !isUnder ? (
+      <Box position="absolute" top={0} right={0} columnGap={1} backgroundColor="black">
+        <Button key={`${id}-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
+        <Button key={`${id}-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
+        {isThis ? [<Button key={`${id}-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
       </Box>
     ) : null
   const gutter =
@@ -1926,7 +1938,7 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     )
     return { below: progress, gutter, overlay }
   }
-  return { below: form === 'always' ? controls : null, gutter, overlay }
+  return { below: form === 'always' && !isPinned ? controls : null, gutter, overlay }
 }
 
 function wrap($: $, e: MessageEvent, inner: RenderElement, { below, gutter, overlay }: MessageExtras): RenderElement {
@@ -1980,7 +1992,7 @@ async function drawMessage($: $, e: MessageEvent, raw: string, key: string, lead
  */
 // Indented one column with two spaces after the icon, as token-weather's line
 // is, so the two rows' icons and first words line up.
-async function playerRow($: $, e: RenderInput<'AbovePrompt'> | RenderInput<'PromptHint'>, { id, hasKeys, cols }: { id: string; hasKeys: boolean; cols: number }): Promise<RenderElement> {
+async function playerRow($: $, e: RenderInput<'AbovePrompt'>, { id, hasKeys, cols }: { id: string; hasKeys: boolean; cols: number }): Promise<RenderElement> {
   const { Box, Text, Button } = $.ui.resolve(e)
   const status = await read($, now)
   const s = await settings($)
@@ -2061,6 +2073,76 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'> | RenderInput<'Prom
         <Button key={`${id}forward`} {...key('n')} label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
         {speed(hasFigure)}
       </Box>
+    </Box>
+  )
+}
+
+/** Auto-read in a word or two: which replies, and `+me` with one's own messages. */
+const autoNote = (s: ReadAlongSettings) => (s.autoReadReplies === 'off' ? (s.autoReadMine ? 'me' : 'off') : `${s.autoReadReplies}${s.autoReadMine ? '+me' : ''}`)
+const AUTO_NEXT: Record<string, string> = { off: 'final', final: 'all', all: 'off' }
+/** Takes the next of auto-read's off, final and all, worked out when the press lands. */
+async function nextAuto($: $) {
+  const s = await settings($)
+  await setSettings($, { autoReadReplies: AUTO_NEXT[s.autoReadReplies] ?? 'off' })
+}
+/** The settings' glyph: a cog. */
+const COG = { nerd: '\u{F0493}', text: '⚙' } as const
+
+/**
+ * The player at the right end of the line under the prompt, kept short:
+ * the footer's own mode labels first, then, idle, the voice (a press takes
+ * the next), the speed, auto-read (a press takes the next of off, final and
+ * all), play last reply and the settings; while a read plays, its time and
+ * its controls. The line is shared with the hint and its pills, so there is
+ * no bar and no word where a glyph will do.
+ */
+async function compactPlayer($: $, e: RenderInput<'SessionMode'>): Promise<RenderElement> {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const status = await read($, now)
+  const s = await settings($)
+  const hasKeys = !shows('band') || hidesBand()
+  const key = (hotkey: string) => (hasKeys ? { hotkey } : {})
+  const modes = e.props.modes.length ? [<Text dimColor>{e.props.modes.join(' & ')} ·</Text>] : []
+  const speed = [
+    <Button key="hint-slower" label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />,
+    <Box flexShrink={0}>
+      <Text dimColor>{status?.speed ?? s.speed}×</Text>
+    </Box>,
+    <Button key="hint-faster" label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />,
+  ]
+  const cog = <Button key="hint-settings" {...key('o')} label={COG[icons()]} onPress={() => openPane($)} />
+
+  if (status === null) {
+    const voice = voiceName(await mainVoice($, s))
+    return (
+      <Box columnGap={1} flexWrap="nowrap">
+        {modes}
+        <Button key="hint-voice" plain label={voice} onPress={() => nextVoice($)}>
+          <Text color="magenta">
+            {icon('idle')} {voice}
+          </Text>
+        </Button>
+        {speed}
+        <Button key="hint-auto" plain label={`auto-read ${autoNote(s)}`} onPress={() => nextAuto($)}>
+          <Text dimColor>⟳ {autoNote(s)}</Text>
+        </Button>
+        <Button key="hint-last" {...key('r')} label={btn('play')} onPress={() => readLast($)} />
+        {cog}
+      </Box>
+    )
+  }
+  return (
+    <Box columnGap={1} flexWrap="nowrap">
+      {modes}
+      <Text color="cyan">
+        {icon(stateOf(status))} {clock(status.position)}/{clock(status.total)}
+      </Text>
+      <Button key="hint-toggle" {...key('p')} label={status.state === 'paused' ? btn('play') : btn('pause')} onPress={() => control($, 'toggle')} />
+      <Button key="hint-stop" {...key('s')} label={btn('stop')} onPress={() => control($, 'stop')} />
+      <Button key="hint-back" {...key('b')} label={btn('back')} onPress={() => control($, 'back')} />
+      <Button key="hint-forward" {...key('n')} label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
+      {speed}
+      {cog}
     </Box>
   )
 }
@@ -2253,17 +2335,20 @@ export const register: Register = (on, options) => {
     saw(e)
     await read($, bandCheck)
     if (e.surface === 'terminal') band.sawHint = true
-    // The player under the prompt: a row of its own under the engine's line, there idle or reading
-    // as the band is, so nothing jumps. It also stands in while another mod hides the band.
-    if (!shows('hint') && !hidesBand()) return next(e)
-    const { Box } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column">
-        {await next(e)}
-        {await playerRow($, e, { id: 'hint-', hasKeys: !shows('band') || hidesBand(), cols: e.viewport?.columns ?? 80 })}
-      </Box>
-    )
+    return next(e)
   })
+
+  // The player under the prompt: at the right end of the hint line, in the
+  // place of the footer's mode labels, which is the one spot on that line
+  // that takes buttons (the hint line itself fills its row, and a tree beside
+  // it lands on a row of its own). There idle or reading, as the band is. It
+  // also stands in while another mod hides the band.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    saw(e)
+    await read($, bandCheck)
+    if (!shows('hint') && !hidesBand()) return next(e)
+    return compactPlayer($, e)
+  }).catch(($, e, next) => next(e))
 
   // /read-along with no arguments: the settings, one place for all of them.
   on('ui.render', { component: 'Pane', requestId: PANE }, settingsPane)
@@ -2502,7 +2587,7 @@ const TABS = [
 const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under prompt', message: 'Under message' }
 const PLACE_SAYS: Record<Place, string> = {
   band: 'a row above the prompt, always there',
-  hint: 'a row under the prompt, always there',
+  hint: 'at the end of the line under the prompt, always there',
   message: 'a row under the message being read, while it plays',
 }
 
@@ -2611,7 +2696,7 @@ function playerTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): RenderElement
       ...help(`place-${place}`, `${PLACE_SAYS[place][0]?.toUpperCase()}${PLACE_SAYS[place].slice(1)}.`),
     ]),
     row('buttons', 'On each message', ['off', 'hover', 'glyph', 'always'].map(v => <Button key={`buttons-${v}`} label={v} variant={pick(form === v)} onPress={() => setOption($, 'buttons', v)} />)),
-    ...help('buttons', "A message's own buttons. hover: over its corner while the pointer is on it. glyph: while the pointer is on the ♪ at its right. always: under every message."),
+    ...help('buttons', "A message's own buttons, at its top-right corner. hover: while the pointer is on the message. glyph: while the pointer is on the ♪ at its right. always: play and restart stay there."),
     ...help('player', 'These are saved as you choose. With every place off, the commands and the keys still work: /read-along help.'),
   ]
 }

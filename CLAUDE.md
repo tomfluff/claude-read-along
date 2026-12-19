@@ -102,6 +102,12 @@ that have one.
   is why marks are checked against the speech's length. The mod keeps the
   word in its own `$.state` value, read only by the row being read, and
   asks for it on a second clock (140 ms) that runs only while a read plays.
+- The hint line under the prompt takes no buttons beside it: `PromptHint`'s
+  own line fills its row, so a tree around `next(e)` lands on a second row,
+  a Box with a `width` around it is refused, and an absolute Box is not
+  drawn. `SessionMode`, the footer's labels at the right end of that line,
+  takes a tree with buttons; its `viewport.columns` is the conversation's
+  column, not the terminal's width.
 - A mod can't ask what a theme colour's value is. The word's block is worked
   out in OKLab from a table of the dark and light themes' colours, read off
   the drawing in 2.1.353 (`THEME` in register.tsx), and the theme's name

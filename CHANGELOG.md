@@ -43,11 +43,16 @@
   show when you press `?`. Look has a sample drawn in the look chosen.
 - The player's places are each on or off on their own, in the settings'
   Player tab: above the prompt, under the prompt, under the message being
-  read. Under the prompt is now a row with the same controls as the row
-  above it, there whether or not a read plays; it was dim text that showed
-  only during a read. Both rows carry the voice and the speed while nothing
-  plays. The message buttons (hover, glyph, always, off) are in the same tab.
-  `band+message` and the other old values still work.
+  read. Under the prompt is now a short player at the right end of the hint
+  line, there whether or not a read plays: the voice, the speed, auto-read,
+  play last reply and the settings, then the read's time and controls. It
+  was dim text that showed only during a read. The row above the prompt
+  carries the voice and the speed while nothing plays too. The message
+  buttons (hover, glyph, always, off) are in the same tab. `band+message`
+  and the other old values still work.
+- Message buttons set to `always` keep play and restart at the top-right
+  corner of every message, where `hover` and `glyph` show theirs; they were
+  a row under every message.
 - This session's choices last with the conversation: a resume or a
   compaction keeps them (a rewind goes back to the choices of that moment).
   Only what you changed is kept, so defaults you save later still apply to

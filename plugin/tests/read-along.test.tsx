@@ -78,21 +78,50 @@ test('the player setting names any of its places, the old names and none include
   expect(placesOf('')).toEqual([])
 })
 
-test('the player under the prompt is a row of its own under the hint line, with the controls, idle or reading', { options: { player: 'hint' } }, async ($, on) => {
+test('the player under the prompt is short, at the end of the hint line, with the controls, idle or reading', { options: { player: 'hint' } }, async ($, on) => {
+  const sets: unknown[] = []
+  on('state.set', { plugin: 'read-along', key: 'prefs' }, async ($, e, next) => {
+    sets.push(e.value)
+    return next(e)
+  })
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   const above = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })
   expect(await above.find({ key: 'last' })).toBeUndefined()
-  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })
-  for (const key of ['hint-last', 'hint-settings', 'hint-voice', 'hint-slower', 'hint-faster']) expect(await ui.find({ key })).toBeDefined()
+  // The hint line itself is the engine's, untouched: its pills stay live.
+  const hint = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })).drawn())
+  expect(hint).not.toContain('hint-last')
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: ['focus'] } })
+  for (const key of ['hint-last', 'hint-settings', 'hint-voice', 'hint-slower', 'hint-faster', 'hint-auto']) expect(await ui.find({ key })).toBeDefined()
   const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn.indexOf('"type":"engine"')).toBeLessThan(drawn.indexOf('hint-last')) // under the engine's own line
-  expect(drawn).toContain('"hotkey":"r"') // the only row, so the keys are its
+  expect(drawn).toContain('focus') // the footer's own labels are kept
+  expect(drawn).toContain('"flexWrap":"nowrap"') // one line
+  expect(drawn).not.toContain('last reply') // glyphs, not words
+  expect(drawn).toContain('"hotkey":"r"') // the only player at the prompt, so the keys are its
+  // A press on auto-read takes the next of off, final and all.
+  await ui.press({ key: 'hint-auto' })
+  expect(sets.at(-1)).toEqual({ autoReadReplies: 'final' })
 })
 
-test('with the player above and under the prompt, the keys go to one row and no button is drawn twice', { options: { player: 'band+hint' } }, async ($, on) => {
+test('buttons: always keeps play and restart at the corner of every message, and puts no row under it', { options: { buttons: 'always' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm9' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1')
+  expect(drawn).not.toContain('"display":"none"') // there without a pointer
+  for (const key of ['m9-play', 'm9-restart']) expect(await ui.find({ key })).toBeDefined()
+  for (const key of ['m9-faster', 'm9-voice', 'm9-stop']) expect(await ui.find({ key })).toBeUndefined() // those are the player's
+})
+
+test('without the player under the prompt, the footer is the engine\'s own', async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })
+  expect(JSON.stringify(await ui.drawn())).not.toContain('hint-')
+})
+
+test('with the player above and under the prompt, the keys go to one and no button is drawn twice', { options: { player: 'band+hint' } }, async ($, on) => {
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   const above = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120 } as never })).drawn())
-  const under = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })).drawn())
+  const under = JSON.stringify(await (await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })).drawn())
   expect(above).toContain('"hotkey":"r"')
   expect(under).not.toContain('"hotkey"')
   for (const key of ['last', 'settings', 'voice', 'slower', 'faster']) {
@@ -865,7 +894,7 @@ test("the player's places are each on or off on their own", { options: { player:
     { key: 'read-along.player', value: 'message' },
     { key: 'read-along.buttons', value: 'off' },
   ])
-  expect(toasts).toEqual(['Read-along player: a row under the prompt, always there.']) // said on turning one on
+  expect(toasts).toEqual(['Read-along player: at the end of the line under the prompt, always there.']) // said on turning one on
 })
 
 test('the settings show the styles, colours and marks, each saved at once, over a sample', async ($, on) => {
