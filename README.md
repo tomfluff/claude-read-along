@@ -231,8 +231,8 @@ All in `/config` under read-along.
 | Shade of the word's block | `auto` | `auto` works the block's shade out; `lighter` or `darker` sets which way it steps from the sentence's colour, if `auto` looks wrong on your terminal or theme. |
 | Mark the line being read | none | `bar`: a bar in the margin beside the line; `box`: a frame around it (in a table, the rules around the row). The frame adds a row above and below the line while it's read. |
 | Dim the rest of the message | off | The rest of the message is dim while a sentence is read, so the sentence stands out. |
-| Message buttons | hover | `hover` (over the message's top-right corner while the pointer is on it), `glyph` (only while the pointer is on the icon at the message's right; no flashing while scrolling), `always` (they stay at that corner of every message, with the read's time on the one being read), `off`. |
-| Player | band | Where the player shows, each place on or off on its own in the settings' Player tab: above the prompt (`band`) and under the prompt (`hint`). Above the prompt is a row that is always there: the voice, the speed, play last reply and the settings, then the read's progress and controls. Under the prompt is a short form of it at the right end of the hint line, with glyphs for words; on a terminal too narrow for both it moves to a line of its own. In /config: `band`, `hint`, `band+hint` or `none`. |
+| Message buttons | hover | `hover` (over the message's top-right corner while the pointer is on it), `glyph` (only while the pointer is on the icon at the message's right; no flashing while scrolling), `always` (they stay at that corner of every message, with the read's time on the one being read; in a narrow column they give up the time, then the speed, then the voice), `off`. A `player` setting from before that names `message` keeps them `always`, `off` included, until you pick one in the Player tab. |
+| Player | band | Where the player shows, each place on or off on its own in the settings' Player tab: above the prompt (`band`) and under the prompt (`hint`). Above the prompt is a row that is always there: the voice, the speed, play last reply and the settings, then the read's progress and controls; where the column is short it gives up the auto-read note and then the speed. Under the prompt is a short form of it at the right end of the hint line, with glyphs for words; on a terminal too narrow for both it moves to a line of its own. In /config: `band`, `hint`, `band+hint` or `none`. |
 | Icons | text | `nerd` for Nerd Font media icons. |
 | Lower other apps while reading | off | WSL only for now: turns music and browsers down while speaking. |
 
@@ -280,9 +280,11 @@ the other styles it is the highlight colour laid thinly over the terminal's
 background. For a colour named after your theme, read-along works from the
 colours Claude Code's dark and light themes draw, and it assumes a usual
 terminal background, since neither can be asked for. Where that guess looks
-wrong (another theme, an unusual background), set the block's shade to
-`lighter` or `darker` yourself, in the Look tab or in /config. A colour of
-your own in hex is always exact.
+wrong (an unusual background), set the block's shade to `lighter` or
+`darker` yourself, in the Look tab or in /config. With Claude Code's `auto`
+theme or an ANSI one, whose colours can't be known, the block is the
+highlight colour as it is (on a background, the word underlined and bold),
+and the shade has nothing to set.
 
 Japanese, Chinese, Thai and other scripts written without spaces have no
 spaces to tell the words by: there the mark moves only with a voice that

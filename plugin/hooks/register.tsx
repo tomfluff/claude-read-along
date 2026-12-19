@@ -562,7 +562,6 @@ async function readLast($: $) {
   return last !== undefined
 }
 
-/** The voice button: the next voice in the main list. */
 /** Takes the main voice after the one in force, worked out when the press lands. */
 async function nextVoice($: $) {
   const list = favourites().main ?? ['auto']
@@ -1183,8 +1182,10 @@ const valueOf = (colour: string | undefined, mode: ThemeMode) => {
 }
 /** The theme in force as the table knows it; `dark` until the settings say (see `loadMode`). */
 let themeMode: ThemeMode = 'dark'
+/** Whether the theme's name says light, its colours in the table or not (`light-ansi`). */
+let isLightTheme = false
 /** What a drawing laid over text fills itself with, so the text under it doesn't show through. */
-const overlayGround = () => (themeMode === 'light' ? 'white' : 'black')
+const overlayGround = () => (isLightTheme ? 'white' : 'black')
 
 /**
  * A colour setting read: a name from COLOURS, or a colour of one's own, a
@@ -1264,7 +1265,8 @@ export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string,
   const { gradient: _g, isTextGradient: _t, color: _c, ...marks } = sentence // the sentence's underline or bold stays on the word
   const own = c.stops.length > 1 ? rgbOf(gradientAt(c.stops, 0.5)) : valueOf(c.stops[0], mode)
   const behind = mode === 'unknown' ? undefined : rgbOf(THEME[mode][style === 'reverse' ? 'text' : 'ground'] ?? '')
-  if (!own || !behind) return backgroundOf(c)
+  const { inverse: _i, ...kept } = marks
+  if (!own || !behind) return { ...kept, ...backgroundOf(c) }
   // Reversed, the sentence is on the terminal's own text colour, which may be greyer than the theme's: more of the colour there.
   const tint = toLab(tintOver(behind, own, style === 'reverse' ? 2 * TINT : TINT))
   const shaded = tint[0] + (shade === 'lighter' ? LIFT : shade === 'darker' ? -LIFT : 0)
@@ -1275,7 +1277,6 @@ export function wordPaint(mark: WordMark, style: HighlightStyle, colour: string,
     if (contrast(block, behind) >= SEEN) break
     block = fromLab([Math.max(0, Math.min(1, shaded + away * LIFT * times)), tint[1], tint[2]])
   }
-  const { inverse: _i, ...kept } = marks
   // A mid-tone reads poorly under dark and light text alike: it moves off the text's lightness until the text reads.
   const text = rgbOf(textFor(block)) ?? [0, 0, 0]
   const fit = fitUnder(block, text)
@@ -1900,7 +1901,7 @@ function speedButtons($: $, { Box, Text, Button }: Ui, prefix: string, figure?: 
 /** Cells a row of parts takes, one between each. */
 const widthOf = (parts: number[]) => parts.reduce((sum, n) => sum + n, 0) + Math.max(0, parts.length - 1)
 /** A button's cells: `[ label ]`. */
-const buttonWidth = (label: string) => graphemes(label).length + 4
+const buttonWidth = (label: string) => cellWidth(label) + 4
 
 /** The main voice as heard: the one chosen, or what `auto` picks on this machine. */
 async function mainVoice($: $, s: ReadAlongSettings) {
@@ -1925,12 +1926,13 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // the column is short of room they give up the time, then the speed, then
   // the voice, so play and stop stay in sight. The phone's row has its own room.
   const isCorner = e.surface !== 'mobile'
-  const room = (e.viewport?.columns ?? 80) - 2
+  // The glyph's buttons sit left of its three-cell gutter; only the corner that stays carries the time.
+  const room = (e.viewport?.columns ?? 80) - 2 - (form === 'glyph' ? 3 : 0)
   const core = [btn('play'), btn('restart'), ...(isThis ? [btn('stop')] : [])].map(buttonWidth)
-  let hasTime = time !== ''
+  let hasTime = time !== '' && form === 'always'
   let hasSpeed = true
   let hasVoice = true
-  const need = () => widthOf([...(hasTime ? [graphemes(time).length] : []), ...core, ...(hasSpeed ? [5, figure.length, 5] : []), ...(hasVoice ? [buttonWidth(voice)] : [])])
+  const need = () => widthOf([...(hasTime ? [cellWidth(time)] : []), ...core, ...(hasSpeed ? [5, cellWidth(figure), 5] : []), ...(hasVoice ? [buttonWidth(voice)] : [])])
   if (isCorner) {
     if (need() > room) hasTime = false
     if (need() > room) hasSpeed = false
@@ -2068,7 +2070,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>, cols: number): Pro
     let hasNote = true
     let hasFigure = true
     let hasSpeed = true
-    const need = () => 2 + widthOf([1, voice.length, ...(hasSpeed ? [5, ...(hasFigure ? [figure.length] : []), 5] : []), ...(hasNote ? [auto.length] : []), buttonWidth('▶ last reply'), buttonWidth('settings')])
+    const need = () => 2 + widthOf([2, cellWidth(voice), ...(hasSpeed ? [5, ...(hasFigure ? [cellWidth(figure)] : []), 5] : []), ...(hasNote ? [cellWidth(auto)] : []), buttonWidth('▶ last reply'), buttonWidth('settings')])
     if (need() > cols) hasNote = false
     if (need() > cols) hasFigure = false
     if (need() > cols) hasSpeed = false
@@ -2099,9 +2101,12 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>, cols: number): Pro
   // Laid out like token-weather's line: icon and voice name in bold colour
   // (where "Showers" sits), then the details. The name is the voice button.
   // Everything but the bar has a fixed width; the bar takes what is left, so the row never wraps.
-  const base = 1 + 3 + voice.length + 2 + 12 + where.length + queued.length + 6 * 6 + 2
-  // The figure is the first to go where the row is short of room: a row that wraps pushes the transcript.
-  const hasFigure = cols >= base + figure.length + 1 + 8
+  const full = 1 + 3 + cellWidth(voice) + 2 + 12 + where.length + queued.length + 6 * 6 + 2
+  // A row that wraps pushes the transcript: where it is short of room the
+  // speed's figure goes first, then its buttons, before the bar is squeezed.
+  const hasSpeed = cols >= full + 4
+  const base = hasSpeed ? full : full - 2 * 6
+  const hasFigure = hasSpeed && cols >= base + figure.length + 1 + 8
   const fixed = base + (hasFigure ? figure.length + 1 : 0)
   const width = Math.max(4, Math.min(40, cols - fixed))
   return (
@@ -2127,7 +2132,7 @@ async function playerRow($: $, e: RenderInput<'AbovePrompt'>, cols: number): Pro
         <Button key="stop" hotkey="s" label={btn('stop')} onPress={() => control($, 'stop')} />
         <Button key="back" hotkey="b" label={btn('back')} onPress={() => control($, 'back')} />
         <Button key="forward" hotkey="n" label={btn('forward')} onPress={() => control($, status.queue ? 'skip' : 'forward')} />
-        {speedButtons($, ui, '', hasFigure ? figure : undefined)}
+        {hasSpeed ? speedButtons($, ui, '', hasFigure ? figure : undefined) : []}
       </Box>
     </Box>
   )
@@ -2177,13 +2182,13 @@ async function compactPlayer($: $, e: RenderInput<'SessionMode'>, next: (e: Rend
   let hasFigure = true
   let hasSpeed = true
   const time = status !== null ? `${icon(stateOf(status))} ${clock(status.position)}/${clock(status.total)}` : ''
-  const ahead = labels ? [graphemes(labels).length + 2] : []
+  const ahead = labels ? [cellWidth(labels) + 2] : []
   const need = () =>
     widthOf([
       ...ahead,
-      ...(status === null ? [2 + voice.length] : [graphemes(time).length, 5, 5, 5, 5]),
-      ...(hasSpeed ? [5, ...(hasFigure ? [figure.length] : []), 5] : []),
-      ...(hasAuto ? [2 + autoNote(s).length] : []),
+      ...(status === null ? [2 + cellWidth(voice)] : [cellWidth(time), 5, 5, 5, 5]),
+      ...(hasSpeed ? [5, ...(hasFigure ? [cellWidth(figure)] : []), 5] : []),
+      ...(hasAuto ? [2 + cellWidth(autoNote(s))] : []),
       ...(status === null ? [5] : []),
       5,
     ])
@@ -2582,6 +2587,7 @@ async function loadMode($: $) {
     const theme = (await $.config.list()).find(row => row.key === 'theme')
     const name = String(theme?.value ?? 'dark').toLowerCase()
     themeMode = hasOwn(KNOWN_THEMES, name) ? (KNOWN_THEMES[name] ?? 'dark') : 'unknown'
+    isLightTheme = name.includes('light')
   } catch {
     // a dark theme is assumed
   }
@@ -2772,7 +2778,8 @@ async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<R
     row('word', 'Word', WORD_MARKS.map(v => <Button key={`word-${v}`} label={v} variant={pick(wordMark() === v)} onPress={() => setOption($, 'highlightWord', v)} />)),
     ...help('word', "The word being heard. block is a shade of the sentence's colour, picked to show without glare."),
     // The block's shade matters only where the word is a block: chosen, or because the sentence carries the word's mark already.
-    ...(wordMark() === 'block' || (wordMark() !== 'off' && wordMark() === style)
+    // A theme whose colours can't be known (auto, ANSI) takes the colour as it is: no shade to set.
+    ...(themeMode !== 'unknown' && (wordMark() === 'block' || (wordMark() !== 'off' && wordMark() === style))
       ? [
           row('shade', 'Block shade', SHADES.map(v => <Button key={`shade-${v}`} label={v} variant={pick(wordShade() === v)} onPress={() => setOption($, 'highlightWordShade', v)} />)),
           ...help('shade', 'auto works the shade out from your colours and theme. If it looks wrong on your terminal, pick lighter or darker.'),

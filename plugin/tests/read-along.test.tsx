@@ -177,8 +177,11 @@ test('in a narrow column the players give up auto-read and the speed before they
   expect(await above(120)).toContain('auto-read off')
   const narrow = await above(52)
   expect(narrow).not.toContain('auto-read off')
-  expect(narrow).toContain('"key":"last"')
-  expect(narrow).toContain('"key":"settings"')
+  expect(narrow).not.toContain('1.25×') // the speed's figure next,
+  expect(narrow).toContain('"key":"faster"')
+  const tight = await above(44)
+  expect(tight).not.toContain('"key":"faster"') // then its buttons,
+  for (const row of [narrow, tight]) for (const key of ['last', 'settings']) expect(row).toContain(`"key":"${key}"`) // never these
   const under = async (columns: number) => $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'SessionMode', props: { modes: ['accept edits'] }, viewport: { columns, rows: 30, isFullscreen: true } } as never)
   expect(await (await under(120)).find({ key: 'hint-auto' })).toBeDefined()
   const short = await under(60)
@@ -619,6 +622,13 @@ test('looks: on a light theme the word is worked out from its colours, and the b
   expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1,"flexWrap":"nowrap","backgroundColor":"white"')
 })
 
+test('on a theme the table does not hold, a word block is the colour as it is, the sentence\'s marks kept, and a light one lays the buttons on white', { options: { buttons: 'always' } }, async ($, on) => {
+  expect(wordPaint('block', 'underline', '#7d1010', 'unknown')).toEqual({ underline: true, backgroundColor: '#7d1010', color: '#ffffff' })
+  on('config.list', async () => ({ value: [{ key: 'theme', value: 'light-ansi' }] as never }))
+  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'la')
+  expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1,"flexWrap":"nowrap","backgroundColor":"white"')
+})
+
 test('looks: on a theme the table does not hold, the word keeps the sentence\'s colours, underlined and bold', { options: { highlight: 'background', highlightColor: 'accent', highlightWord: 'block' } }, async ($, on) => {
   on('config.list', async () => ({ value: [{ key: 'theme', value: 'dark-ansi' }] as never }))
   const drawn = await mountReading($, on, 'Intro line.\n\n- First **item** here. Second sentence.', 'First item here.', 'ansi', 80, [6, 10])
@@ -943,6 +953,15 @@ test('by default the settings show the main voice alone, the other languages a c
   // The settings scroll between the tabs and the buttons that act, which stay put.
   expect(at('Look')).toBeLessThan(drawn.indexOf('"overflowY":"scroll"'))
   expect(drawn.indexOf('"overflowY":"scroll"')).toBeLessThan(at('more…'))
+})
+
+test('a reset question asked on one tab is dropped on going to another', async ($, on) => {
+  const ui = await paneMount($, on)
+  await ui.press({ key: 'reset' })
+  expect(await ui.find({ key: 'reset-yes' })).toBeDefined()
+  await ui.press({ key: 'tab-auto' })
+  await ui.press({ key: 'tab-voice' })
+  expect(await ui.find({ key: 'reset-yes' })).toBeUndefined()
 })
 
 test('the settings show one tab at a time, and help only on asking', async ($, on) => {

@@ -113,7 +113,7 @@
     "highlightWordShade": {
       "type": "string",
       "title": "Shade of the word's block",
-      "description": "With the word marked by a block: auto works the shade out from your highlight colour and theme; lighter or darker sets which way it steps from the sentence's colour, for a terminal or theme where auto looks wrong. The text on the block stays readable either way.",
+      "description": "With the word marked by a block: auto works the shade out from your highlight colour and theme; lighter or darker sets which way it steps from the sentence's colour, for a terminal or theme where auto looks wrong. The text on the block stays readable either way. Not with the auto or ANSI themes, whose colours can't be known: there the block is the colour as it is.",
       "default": "auto",
       "options": [
         "auto",
@@ -141,7 +141,7 @@
     "buttons": {
       "type": "string",
       "title": "Message buttons",
-      "description": "A message's own buttons. hover shows them at its top-right while the pointer is on it (they can flash as messages scroll under a resting pointer); glyph shows them only while the pointer is on the icon at its right; always keeps them at that corner of every message, with the read's time on the one being read; off hides them (use the player and /read-along).",
+      "description": "A message's own buttons. hover shows them at its top-right while the pointer is on it (they can flash as messages scroll under a resting pointer); glyph shows them only while the pointer is on the icon at its right; always keeps them at that corner of every message, with the read's time on the one being read; off hides them (use the player and /read-along). A player setting that still names message keeps them always, off included, until a form is picked in /read-along's Player tab.",
       "default": "hover",
       "options": [
         "hover",

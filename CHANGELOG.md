@@ -36,6 +36,8 @@
   darker with the text still easy to read, where it used to swap the text's
   colour and the background's. `auto` works the shade out; `lighter` and
   `darker` set it yourself where that looks wrong on your terminal or theme.
+  With the `auto` theme or an ANSI one, whose colours can't be known, the
+  block is the highlight colour as it is.
 - Two more settings for the read: mark the line with a bar in the margin or
   a frame, and dim the rest of the message.
 - The settings pane has four tabs, Voice, Auto-read, Look and Player, with each
@@ -47,11 +49,15 @@
   not a read plays: the voice, the speed, auto-read, play last reply and
   the settings, then the read's time and controls. It was dim text that
   showed only during a read. The row above the prompt carries the voice and
-  the speed while nothing plays too.
+  the speed while nothing plays too. Where the column is short of room the
+  rows give up auto-read and then the speed before they would wrap.
 - The row under the message being read is now the message buttons'
   `always`, which keeps the buttons at every message's top-right corner,
   with the read's time on the one being read (they were a row under every
-  message). A `player` setting of `message` or `band+message` still gives it.
+  message). In a narrow column they give up the time, then the speed, then
+  the voice, so play and stop stay in sight; on a light theme they sit on
+  white. A `player` setting of `message` or `band+message` still gives
+  them, with the message buttons `off` too.
   The message buttons are in the Player tab, and `glyph` shows the player's
   icon in colour, where it was a small dim note.
 - This session's choices last with the conversation: a resume or a
@@ -71,7 +77,8 @@
 - `/read-along stop`, `pause` and the rest run at once when typed while
   Claude is answering. What the command prints between turns stays out of
   what Claude reads (but for `doctor` and `setup`).
-- Fixed: two quick presses on faster, slower or the volume counted once;
+- Fixed: two quick presses on faster, slower, the volume, the voice or
+  auto-read counted once;
   with the player under the message and the hover buttons, a press was
   refused because each button was drawn twice; a custom highlight colour
   could get white text on a mid-tone (now the text with the better
