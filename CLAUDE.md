@@ -141,10 +141,11 @@ that have one.
 
 ## Next release
 
-- [ ] Bump the version in plugin.json and the changelog (it still says 0.9.2,
-      the released one).
-- [ ] Tag the released 0.9.2 commit `read-along--v0.9.2` as well as the new
-      version's, so Claude Code older than 2.1.339 keeps 0.9.2.
+- [x] Version 0.10.0 in plugin.json and the changelog (2026-12-19); put the
+      release date in the changelog's heading when it lands on `main`.
+- [x] Tag the released 0.9.2 commit `read-along--v0.9.2` (local, 2026-12-19;
+      push it with the release), so Claude Code older than 2.1.339 keeps 0.9.2.
+- [ ] Tag the release commit on `main` `read-along--v0.10.0` (and `v0.10.0`).
 - [ ] `docs/index.html`: the minimum version (it says 2.1.287), the hotkeys,
       the highlight looks.
 - [ ] An icon: `plugin/.claude-plugin/icon.png`, square, 512 to 2048 px.
