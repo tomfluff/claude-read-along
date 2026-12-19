@@ -225,6 +225,7 @@ All in `/config` under read-along.
 | Say numbers and symbols as words | off | Optional: asks Claude Haiku how to say a message's numbers and symbols before reading it. See [below](#numbers-and-symbols-as-words). |
 | Say when Claude waits for your permission | off | When a permission prompt opens, says which session asks and for what, after anything being read: "read-along updates needs your permission to run a command: Delete the build output". The session is named as in `claude agents` (your /rename, else Claude Code's own name for it, else the project's folder). Leave it off if another mod already alerts you. |
 | Permission notice: say which session | on | With the notice on, names the session. Off, the notice says "Claude". |
+| Permission notice: chime first | on | With the notice on, a short two-note chime plays before its words. |
 | Permission notice: say what it asks | on | With the notice on, says what the prompt asks for: a command's description, a file's name, a web site. Off, only that Claude is waiting. |
 | Read code blocks | off | Off says "code block" instead. |
 | Highlight style | `reverse` | How the sentence being read is marked: `background` (on the highlight colour), `underline` or `bold` (the text in that colour), `reverse` (swaps text and background colours, which works on any theme and takes no colour), or `none`. The settings pane shows each on a sample. |

@@ -161,6 +161,13 @@ class Audio(unittest.TestCase):
             w.writeframes(array("h", [1, 2, 3, 4]).tobytes())
         self.assertEqual(array("h", engines.wav_to_pcm(buf.getvalue())).tolist(), [1, 3])
 
+    def test_chime(self):
+        samples = array("h", speakd.CHIME)
+        self.assertAlmostEqual(len(samples) / engines.RATE, 0.42, places=2)  # short
+        self.assertLess(max(abs(x) for x in samples), 16000)  # well under clipping, whatever the volume
+        self.assertTrue(speakd.Job({"text": "Hi.", "chime": True}).chime)
+        self.assertFalse(speakd.Job({"text": "Hi."}).chime)
+
     def test_players(self):
         cmd = speakd.player_command("sox", 1.5, 0.5)
         self.assertEqual(cmd[-5:], ["tempo", "-s", "1.500", "vol", "0.50"])

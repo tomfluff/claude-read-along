@@ -92,6 +92,12 @@
       "description": "With the permission notice on, say what the prompt asks for: a command's description, a file's name, a web site. Off, it says only that Claude is waiting.",
       "default": true
     },
+    "sayWaitingChime": {
+      "type": "boolean",
+      "title": "Permission notice: chime first",
+      "description": "With the permission notice on, play a short two-note chime before its words.",
+      "default": true
+    },
     "readCode": {
       "type": "boolean",
       "title": "Read code blocks",

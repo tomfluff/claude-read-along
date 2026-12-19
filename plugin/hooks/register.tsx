@@ -113,6 +113,7 @@ const defaults = (): ReadAlongSettings => ({
   sayWaiting: bool('sayWaiting', false),
   sayWaitingSession: bool('sayWaitingSession', true),
   sayWaitingWhat: bool('sayWaitingWhat', true),
+  sayWaitingChime: bool('sayWaitingChime', true),
 })
 /**
  * The message buttons' form on a surface (the `buttons` setting): `hover`
@@ -547,7 +548,7 @@ async function sayPairs($: $, text: string, key: string): Promise<[string, strin
   return pairs
 }
 
-async function speak($: $, text: string, key: string, label: string, mode: 'now' | 'queue') {
+async function speak($: $, text: string, key: string, label: string, mode: 'now' | 'queue', chime = false) {
   if (!text.trim()) return
   const s = await settings($)
   // Read as written when Haiku fails or is slow: the words matter more than their form.
@@ -570,6 +571,7 @@ async function speak($: $, text: string, key: string, label: string, mode: 'now'
       duck: duckLevel(s.duckOthers),
       voices: s.voices,
       readCode: bool('readCode', false),
+      chime,
     })
     await show($, status)
     poll()
@@ -678,6 +680,7 @@ async function saveDefaults($: $) {
     ['sayWaiting', s.sayWaiting],
     ['sayWaitingSession', s.sayWaitingSession],
     ['sayWaitingWhat', s.sayWaitingWhat],
+    ['sayWaitingChime', s.sayWaitingChime],
   ]
   const refused: string[] = []
   for (const [field, value] of fields) {
@@ -2460,7 +2463,7 @@ export const register: Register = (on, options) => {
         if (!isDue) return
         const ask = lastAsk && !lastAsk.isUsed ? lastAsk : undefined
         if (ask) ask.isUsed = true
-        return speak($, waitingText(name, s.sayWaitingWhat ? ask : undefined), waitingKey, 'notice', 'queue')
+        return speak($, waitingText(name, s.sayWaitingWhat ? ask : undefined), waitingKey, 'notice', 'queue', s.sayWaitingChime)
       })()
     }
     // Answered: the prompt is over, so no later notice names it; a notice
@@ -2986,6 +2989,8 @@ function autoTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boo
           ...help('waiting-session', 'Names the session, as claude agents does: "read-along updates is waiting for your permission". Off: "Claude is waiting…".'),
           row('waiting-what', '  What it asks', onOff('waiting-what', s.sayWaitingWhat, isOn => setSettings($, { sayWaitingWhat: isOn }))),
           ...help('waiting-what', 'Says what the prompt asks for: "…needs your permission to run a command: Delete the build output". It can say a file\'s name or a web site aloud.'),
+          row('waiting-chime', '  Chime first', onOff('waiting-chime', s.sayWaitingChime, isOn => setSettings($, { sayWaitingChime: isOn }))),
+          ...help('waiting-chime', 'A short two-note chime before the words, so the notice stands out from a read.'),
         ]
       : []),
     row('words', 'Numbers as words', onOff('words', s.rewriteForSpeech, isOn => setSettings($, { rewriteForSpeech: isOn }))),

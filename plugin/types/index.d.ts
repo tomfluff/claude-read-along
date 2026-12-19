@@ -45,6 +45,8 @@ export type ReadAlongSettings = {
   sayWaitingSession: boolean
   /** In that notice, what the prompt asks for. */
   sayWaitingWhat: boolean
+  /** A chime before that notice. */
+  sayWaitingChime: boolean
 }
 
 /** Which message is being read, and the sentence heard now. */

@@ -1233,7 +1233,7 @@ test('this session\'s choices last with the conversation, only what changed', as
 })
 
 test('choices brought back from the transcript keep only known settings of the right type', async () => {
-  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true }
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true, sayWaitingChime: true }
   expect(knownChoices({ speed: 1.5, volume: 'loud', voices: { main: 'kokoro:af_heart' }, evil: true }, base)).toEqual({ speed: 1.5, voices: { main: 'kokoro:af_heart' } })
   expect(knownChoices({ voices: { main: 3 } }, base)).toEqual({})
   expect(knownChoices(null, base)).toEqual({})
@@ -1241,7 +1241,7 @@ test('choices brought back from the transcript keep only known settings of the r
 })
 
 test('choices brought back from the transcript are in range, of the settings\' own values, and only for known voice groups', async () => {
-  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true }
+  const base = { voices: { main: 'auto' }, speed: 1.25, volume: 100, duckOthers: 'off', autoReadReplies: 'off', autoReadMine: false, readThinking: false, rewriteForSpeech: false, sayWaiting: false, sayWaitingSession: true, sayWaitingWhat: true, sayWaitingChime: true }
   const edited = JSON.parse('{"speed":-3,"volume":5000,"duckOthers":"loud","autoReadReplies":"ALL","voices":["a"],"__proto__":{"x":1},"constructor":"y"}') as unknown
   expect(knownChoices(edited, base)).toEqual({})
   expect(knownChoices({ speed: 1e999 }, base)).toEqual({})
@@ -1418,6 +1418,15 @@ for (const [session, what, heard] of [
     await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
     await wait()
     expect(said()).toEqual([heard])
+  })
+}
+
+for (const chime of [true, false]) {
+  test(`the notice asks the service for a chime first, only with the chime ${chime ? 'on' : 'off'}`, { options: { sayWaiting: true, sayWaitingChime: chime } }, async ($, on) => {
+    const { sent, wait } = await waitingSession($, on)
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await wait()
+    expect(sent.filter(([path]) => path === 'speak').map(([, body]) => body.chime)).toEqual([chime])
   })
 }
 

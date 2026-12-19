@@ -61,6 +61,21 @@ AHEAD = 2  # sentences of the next queued read made while the current one plays
 GAP = b"\0\0" * int(RATE * 0.12)  # breath between sentences
 
 
+def make_chime() -> bytes:
+    """A short rising two-note chime (G5 then D6, each fading out), as the voices' PCM."""
+    import math
+    notes, length = ((0.0, 784.0), (0.12, 1174.7)), 0.42
+    out = array.array("h", [0] * int(RATE * length))
+    for start, freq in notes:
+        for n in range(int(RATE * start), len(out)):
+            t = n / RATE - start
+            out[n] += int(7000 * math.exp(-t * 9) * min(1.0, t * 400) * math.sin(2 * math.pi * freq * t))
+    return out.tobytes()
+
+
+CHIME = make_chime()  # played before a notice that asks for it (the mod's permission notice)
+
+
 # ---------------------------------------------------------------- text prep
 
 # A fenced code block: backticks or tildes, at any indent (inside a list item
@@ -440,6 +455,7 @@ class Job:
         self.volume = within(req.get("volume"), 0.0, 2.0, 1.0)
         self.duck = within(req.get("duck"), 0.0, 1.0, 1.0)  # other apps' level; 1 = off
         self.sentences = split_sentences(speakable(req.get("text") or "", bool(req.get("readCode"))))
+        self.chime = bool(req.get("chime"))
         # Written forms to say otherwise (numbers, symbols), from the mod's rewrite for speech.
         self.say = say_pairs(req.get("say"))
         self.durations: dict[int, float] = {}  # 1x seconds per sentence, once synthesized
@@ -629,6 +645,9 @@ class Player:
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         player.stdin.write(b"\0\0" * int(RATE * LEAD_IN))
                         self.run_started = time.time() + LATENCY + LEAD_IN / speed
+                        if job.chime and start == 0:
+                            player.stdin.write(CHIME)
+                            self.run_started += len(CHIME) / 2 / RATE / speed
                         self.state = "playing"
                     for i, buf in pending:
                         if i not in heard:
