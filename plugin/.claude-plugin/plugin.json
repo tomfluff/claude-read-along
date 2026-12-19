@@ -141,7 +141,7 @@
     "buttons": {
       "type": "string",
       "title": "Message buttons",
-      "description": "A message's own buttons. hover shows them at its top-right while the pointer is on it (they can flash as messages scroll under a resting pointer); glyph shows them only while the pointer is on the icon at its right; always puts them in a row under every message, with the progress on the one being read; off hides them (use the player and /read-along).",
+      "description": "A message's own buttons. hover shows them at its top-right while the pointer is on it (they can flash as messages scroll under a resting pointer); glyph shows them only while the pointer is on the icon at its right; always keeps them at that corner of every message, with the read's time on the one being read; off hides them (use the player and /read-along).",
       "default": "hover",
       "options": [
         "hover",

@@ -114,9 +114,9 @@ const defaults = (): ReadAlongSettings => ({
 })
 /**
  * The message buttons' form on a surface (the `buttons` setting): `hover`
- * and `glyph` show them over the message's corner; `always` is a row under
- * every message. The phone has no pointer to hover with, so it shows the
- * row. A `player` setting that names `message` (the row under the message,
+ * and `glyph` show them over the message's corner; `always` keeps them
+ * there. The phone has no pointer to hover with, so it shows them in a row
+ * under the message. A `player` setting that names `message` (the row under the message,
  * a place of the player's until this became `always`) still means the row.
  */
 const hadMessagePlace = () => /(^|[+,\s])message($|[+,\s])/i.test(str('player', 'band'))
@@ -138,8 +138,6 @@ export const placesOf = (value: string): Place[] => {
 }
 const places = () => placesOf(str('player', 'band'))
 const shows = (place: Place) => places().includes(place)
-/** Whether a read's progress shows under its message: with the row under every message. The phone draws no band, so there it always does. */
-const showsUnderMessage = (surface: RenderSurface = 'terminal') => surface === 'mobile' || buttons(surface) === 'always'
 
 /**
  * What each surface has asked this mod to draw since it loaded, and the remote
@@ -1891,19 +1889,32 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     </Box>
   )
 
-  // While the row under the message carries the controls, the copies that
-  // show on hover are left out: a surface finds a button by its key, and
-  // refuses a press on one drawn twice.
-  const isUnder = form === 'always' || (status !== null && showsUnderMessage(e.surface))
+  // `always`: the buttons stay at the message's top-right corner, where
+  // `hover` shows them, with the read's time on the message being read. A
+  // reply starts with a blank line, which is where they sit. The phone lays
+  // nothing over a message, so there they are a row under it, and the copies
+  // that would show on hover are left out: a surface finds a button by its
+  // key, and refuses a press on one drawn twice.
+  const isTop = form === 'always' && e.surface !== 'mobile'
+  const isUnder = e.surface === 'mobile' && (form === 'always' || status !== null)
 
-  // `hover`: the buttons over the message's top-right corner while the pointer
-  // is anywhere on the message. They can flash as messages scroll under a
-  // resting pointer; `glyph` avoids that by hovering an icon alone.
-  // `always`: a row under every message instead, with the same buttons, and
-  // on the message being read its progress too.
+  // `hover`: the buttons over that corner while the pointer is anywhere on
+  // the message. They can flash as messages scroll under a resting pointer;
+  // `glyph` avoids that by hovering an icon alone.
   const overlay =
     form === 'hover' && !isUnder ? (
       <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
+        {controls}
+      </Box>
+    ) : isTop ? (
+      <Box position="absolute" top={0} right={0} columnGap={1} flexWrap="nowrap" backgroundColor="black">
+        {status !== null
+          ? [
+              <Text color="cyan">
+                {icon(stateOf(status))} {clock(status.position)}/{clock(status.total)}
+              </Text>,
+            ]
+          : []}
         {controls}
       </Box>
     ) : null
@@ -1926,8 +1937,8 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     ) : null
 
   if (status !== null && isUnder) {
-    // The buttons keep their width; the bar takes what the column leaves, and
-    // goes where that is under four cells, so the row never wraps.
+    // The phone's row: the buttons keep their width; the bar takes what the
+    // column leaves, and goes where that is under four cells, so the row never wraps.
     const voice = voiceName(await mainVoice($, s))
     const taken = 13 + 6 * 6 + `${s.speed}×`.length + voice.length + 4
     const width = Math.min(24, (e.viewport?.columns ?? 80) - taken - 2)
@@ -1944,7 +1955,7 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     )
     return { below: progress, gutter, overlay }
   }
-  return { below: form === 'always' ? controls : null, gutter, overlay }
+  return { below: form === 'always' && !isTop ? controls : null, gutter, overlay }
 }
 
 function wrap($: $, e: MessageEvent, inner: RenderElement, { below, gutter, overlay }: MessageExtras): RenderElement {
@@ -2714,7 +2725,7 @@ function playerTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): RenderElement
       ...help(`place-${place}`, `${PLACE_SAYS[place][0]?.toUpperCase()}${PLACE_SAYS[place].slice(1)}.`),
     ]),
     row('buttons', 'On each message', ['off', 'hover', 'glyph', 'always'].map(v => <Button key={`buttons-${v}`} label={v} variant={pick(form === v)} onPress={() => setButtons($, v)} />)),
-    ...help('buttons', "A message's own buttons. hover: over its corner while the pointer is on the message. glyph: while the pointer is on the icon at its right. always: a row under every message, with the progress on the one being read."),
+    ...help('buttons', "A message's own buttons. hover: over its corner while the pointer is on the message. glyph: while the pointer is on the icon at its right. always: they stay at that corner, with the time on the message being read."),
     ...help('player', 'These are saved as you choose. With every place off, the commands and the keys still work: /read-along help.'),
   ]
 }

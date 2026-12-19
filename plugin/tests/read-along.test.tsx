@@ -103,13 +103,13 @@ test('the player under the prompt is short, at the end of the hint line, with th
   expect(sets.at(-1)).toEqual({ autoReadReplies: 'final' })
 })
 
-test('buttons: always is a row of buttons under every message, the hover copies left out', { options: { buttons: 'always' } }, async ($, on) => {
+test('buttons: always keeps the buttons at the corner of every message', { options: { buttons: 'always' } }, async ($, on) => {
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm9' })
   const drawn = JSON.stringify(await ui.drawn())
   for (const key of ['m9-play', 'm9-restart', 'm9-faster', 'm9-voice']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
   expect(drawn).not.toContain('"display":"none"') // there without a pointer
-  expect(drawn).not.toContain('"position":"absolute"') // under the message, over none of its text
+  expect(drawn).toContain('"position":"absolute","top":0,"right":0') // at the corner, where hover shows them
 })
 
 test('buttons: glyph shows the buttons from an icon in colour at the message\'s right', { options: { buttons: 'glyph' } }, async ($, on) => {
@@ -121,7 +121,7 @@ test('buttons: glyph shows the buttons from an icon in colour at the message\'s 
   expect(await ui.find({ key: 'm7-play' })).toBeDefined()
 })
 
-test('a player setting that names message, from before, still gives the row under every message', { options: { player: 'band+message' } }, async ($, on) => {
+test('a player setting that names message, from before, still gives the buttons that stay', { options: { player: 'band+message' } }, async ($, on) => {
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm6' })
   const drawn = JSON.stringify(await ui.drawn())
@@ -1302,7 +1302,7 @@ test('only a permission prompt is said; it queues, and is withdrawn once the pro
   expect(String(sent.at(-1)?.[1].key)).toMatch(/^notice:waiting:\w+:2$/)
 })
 
-test('with the row under every message, each button is drawn once', { options: { buttons: 'always' } }, async ($, on) => {
+test('with the buttons that stay, each button is drawn once on the message being read', { options: { buttons: 'always' } }, async ($, on) => {
   const drawn = await mountReading($, on, 'One. Two.', 'One.', 'dup')
   expect(drawn.split('"key":"dup-play"').length - 1).toBe(1)
   expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)

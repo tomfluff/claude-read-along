@@ -49,8 +49,9 @@
   showed only during a read. The row above the prompt carries the voice and
   the speed while nothing plays too.
 - The row under the message being read is now the message buttons'
-  `always`: a row under every message, with the progress on the one being
-  read. A `player` setting of `message` or `band+message` still gives it.
+  `always`, which keeps the buttons at every message's top-right corner,
+  with the read's time on the one being read (they were a row under every
+  message). A `player` setting of `message` or `band+message` still gives it.
   The message buttons are in the Player tab, and `glyph` shows the player's
   icon in colour, where it was a small dim note.
 - This session's choices last with the conversation: a resume or a
