@@ -71,8 +71,9 @@ test('the bottom player is one row even while idle, so nothing jumps', async ($,
 
 test('the player setting names any of its places, the old names and none included', async () => {
   expect(placesOf('band')).toEqual(['band'])
-  expect(placesOf('band+message')).toEqual(['band', 'message'])
-  expect(placesOf('message, hint')).toEqual(['hint', 'message'])
+  expect(placesOf('band+hint')).toEqual(['band', 'hint'])
+  expect(placesOf('band+message')).toEqual(['band']) // the row under the message is the message buttons' now
+  expect(placesOf('message, hint')).toEqual(['hint'])
   expect(placesOf('Above + Under')).toEqual(['band', 'hint'])
   expect(placesOf('none')).toEqual([])
   expect(placesOf('')).toEqual([])
@@ -102,14 +103,30 @@ test('the player under the prompt is short, at the end of the hint line, with th
   expect(sets.at(-1)).toEqual({ autoReadReplies: 'final' })
 })
 
-test('buttons: always keeps play and restart at the corner of every message, and puts no row under it', { options: { buttons: 'always' } }, async ($, on) => {
+test('buttons: always is a row of buttons under every message, the hover copies left out', { options: { buttons: 'always' } }, async ($, on) => {
   on('ui.render', () => ({ type: 'engine', ref: 0 }))
   const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm9' })
   const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1')
+  for (const key of ['m9-play', 'm9-restart', 'm9-faster', 'm9-voice']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
   expect(drawn).not.toContain('"display":"none"') // there without a pointer
-  for (const key of ['m9-pin-play', 'm9-pin-restart']) expect(await ui.find({ key })).toBeDefined()
-  for (const key of ['m9-faster', 'm9-voice', 'm9-pin-stop']) expect(await ui.find({ key })).toBeUndefined() // those are the player's
+  expect(drawn).not.toContain('"position":"absolute"') // under the message, over none of its text
+})
+
+test('buttons: glyph shows the buttons from an icon in colour at the message\'s right', { options: { buttons: 'glyph' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm7' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"color":"magenta","weight":"bold"},"children":[" ♫ "]')
+  expect(drawn).toContain('"display":"none"')
+  expect(await ui.find({ key: 'm7-play' })).toBeDefined()
+})
+
+test('a player setting that names message, from before, still gives the row under every message', { options: { player: 'band+message' } }, async ($, on) => {
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm6' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn.split('"key":"m6-play"').length - 1).toBe(1)
+  expect(drawn).not.toContain('"display":"none"')
 })
 
 test('without the player under the prompt, the footer is the engine\'s own', async ($, on) => {
@@ -882,16 +899,20 @@ test("the player's places are each on or off on their own", { options: { player:
   })
   const ui = await paneMount($, on, 'player')
   const drawn = JSON.stringify(await ui.drawn())
-  for (const [place, isOn] of [['band', true], ['hint', false], ['message', true]] as const) expect(drawn).toContain(`"key":"place-${place}-${isOn ? 'on' : 'off'}","label":"${isOn ? 'on' : 'off'}","variant":"primary"`)
-  expect(drawn).toContain('"key":"buttons-hover","label":"hover","variant":"primary"')
+  for (const [place, isOn] of [['band', true], ['hint', false]] as const) expect(drawn).toContain(`"key":"place-${place}-${isOn ? 'on' : 'off'}","label":"${isOn ? 'on' : 'off'}","variant":"primary"`)
+  expect(drawn).toContain('"key":"buttons-always","label":"always","variant":"primary"') // what `message` in the setting means now
+  expect(drawn).not.toContain('place-message')
   expect(drawn).not.toContain('"key":"save"')
   // This drawing's options are the test's own, so each press starts from band+message.
   await ui.press({ key: 'place-hint-on' })
   await ui.press({ key: 'place-band-off' })
   await ui.press({ key: 'buttons-off' })
   expect(sets).toEqual([
-    { key: 'read-along.player', value: 'band+hint+message' },
-    { key: 'read-along.player', value: 'message' },
+    { key: 'read-along.player', value: 'band+hint' }, // `message` leaves the setting,
+    { key: 'read-along.buttons', value: 'always' }, // kept as the buttons' always
+    { key: 'read-along.player', value: 'none' },
+    { key: 'read-along.buttons', value: 'always' },
+    { key: 'read-along.player', value: 'band' },
     { key: 'read-along.buttons', value: 'off' },
   ])
   expect(toasts).toEqual(['Read-along player: at the end of the line under the prompt, always there.']) // said on turning one on
@@ -1281,23 +1302,10 @@ test('only a permission prompt is said; it queues, and is withdrawn once the pro
   expect(String(sent.at(-1)?.[1].key)).toMatch(/^notice:waiting:\w+:2$/)
 })
 
-test('with the player under the message, each button is drawn once', { options: { player: 'band+message' } }, async ($, on) => {
+test('with the row under every message, each button is drawn once', { options: { buttons: 'always' } }, async ($, on) => {
   const drawn = await mountReading($, on, 'One. Two.', 'One.', 'dup')
   expect(drawn.split('"key":"dup-play"').length - 1).toBe(1)
   expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)
-})
-
-test('the player under the message is a row of buttons under every message, the hover copies left out', { options: { player: 'message' } }, async ($, on) => {
-  on('ui.render', () => ({ type: 'engine', ref: 0 }))
-  const ui = await $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'AssistantMessage', props: REPLY, requestId: 'm8' })
-  const drawn = JSON.stringify(await ui.drawn())
-  for (const key of ['m8-play', 'm8-restart', 'm8-faster', 'm8-voice']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
-  expect(drawn).not.toContain('"display":"none"') // no pointer needed
-})
-
-test('buttons: always stay at the corner of the message being read, beside the row under it', { options: { player: 'band+message', buttons: 'always' } }, async ($, on) => {
-  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'pin')
-  for (const key of ['pin-pin-play', 'pin-pin-restart', 'pin-pin-stop', 'pin-play', 'pin-stop']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
 })
 
 test('a code block under the list item being read stays one block', async () => {

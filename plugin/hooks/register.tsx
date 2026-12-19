@@ -112,18 +112,25 @@ const defaults = (): ReadAlongSettings => ({
   rewriteForSpeech: bool('rewriteForSpeech', false),
   sayWaiting: bool('sayWaiting', false),
 })
-/** The message buttons' form on a surface. The phone has no pointer to hover with, so it shows them. */
+/**
+ * The message buttons' form on a surface (the `buttons` setting): `hover`
+ * and `glyph` show them over the message's corner; `always` is a row under
+ * every message. The phone has no pointer to hover with, so it shows the
+ * row. A `player` setting that names `message` (the row under the message,
+ * a place of the player's until this became `always`) still means the row.
+ */
+const hadMessagePlace = () => /(^|[+,\s])message($|[+,\s])/i.test(str('player', 'band'))
 const buttons = (surface: RenderSurface = 'terminal') => {
   const chosen = str('buttons', 'hover')
+  if (hadMessagePlace() && chosen !== 'off') return 'always'
   return surface === 'mobile' && (chosen === 'hover' || chosen === 'glyph') ? 'always' : chosen
 }
 /**
- * Where the player shows (the `player` setting): any of `band`, a row above
- * the prompt; `hint`, a row under it; `message`, a row under the message
- * being read; joined by `+`, or `none`. `above` and `under` are read as
- * `band` and `hint`.
+ * Where the player shows (the `player` setting): `band`, a row above the
+ * prompt; `hint`, at the end of the line under it; both joined by `+`, or
+ * `none`. `above` and `under` are read as `band` and `hint`.
  */
-export const PLACES = ['band', 'hint', 'message'] as const
+export const PLACES = ['band', 'hint'] as const
 export type Place = (typeof PLACES)[number]
 export const placesOf = (value: string): Place[] => {
   const named = value.toLowerCase().split(/[+,\s]+/).map(word => (word === 'above' ? 'band' : word === 'under' ? 'hint' : word))
@@ -131,9 +138,8 @@ export const placesOf = (value: string): Place[] => {
 }
 const places = () => placesOf(str('player', 'band'))
 const shows = (place: Place) => places().includes(place)
-/** Whether a read's progress shows under its message. The phone draws no band, so there it always does. */
-const showsUnderMessage = (surface: RenderSurface = 'terminal') =>
-  surface === 'mobile' || shows('message')
+/** Whether a read's progress shows under its message: with the row under every message. The phone draws no band, so there it always does. */
+const showsUnderMessage = (surface: RenderSurface = 'terminal') => surface === 'mobile' || buttons(surface) === 'always'
 
 /**
  * What each surface has asked this mod to draw since it loaded, and the remote
@@ -1848,10 +1854,10 @@ function markdownBlock(ui: Ui, text: string, look: ReadLook, room: number): Rend
 
 /**
  * What a message carries besides its text: \`below\`, a row under it (the
- * progress while it's read, with \`player: message\`; the buttons, with
- * \`buttons: always\`); \`overlay\`, the buttons over its top-right corner while
- * the pointer is on it (\`buttons: hover\`); and \`gutter\`, a dim ♪ at its
- * right that shows them while the pointer is on the ♪ alone (\`buttons: glyph\`).
+ * buttons, and its progress while it's read, with \`buttons: always\`);
+ * \`overlay\`, the buttons over its top-right corner while the pointer is on
+ * it (\`buttons: hover\`); and \`gutter\`, the player's icon at its right,
+ * which shows them while the pointer is on the icon alone (\`buttons: glyph\`).
  */
 type MessageExtras = { below: RenderElement | null; gutter: RenderElement | null; overlay: RenderElement | null }
 
@@ -1872,12 +1878,14 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   const form = buttons(e.surface)
 
   const controls = (
-    <Box key={`${id}-controls`} columnGap={1}>
+    <Box key={`${id}-controls`} columnGap={1} flexWrap="nowrap" flexShrink={0}>
       <Button key={`${id}-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
       <Button key={`${id}-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
       {isThis ? [<Button key={`${id}-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
       <Button key={`${id}-slower`} label={btn('slower')} onPress={() => setSpeed($, { by: -SPEED_STEP })} />
-      <Text dimColor>{s.speed}×</Text>
+      <Box flexShrink={0}>
+        <Text dimColor>{s.speed}×</Text>
+      </Box>
       <Button key={`${id}-faster`} label={btn('faster')} onPress={() => setSpeed($, { by: SPEED_STEP })} />
       <Button key={`${id}-voice`} label={voiceName(await mainVoice($, s))} onPress={() => nextVoice($)} />
     </Box>
@@ -1886,43 +1894,31 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // While the row under the message carries the controls, the copies that
   // show on hover are left out: a surface finds a button by its key, and
   // refuses a press on one drawn twice.
-  // With the player under the message on, every message has the row: its
-  // buttons, and on the message being read its progress too.
-  const isRowAlways = shows('message')
-  const isUnder = isRowAlways || (status !== null && showsUnderMessage(e.surface))
+  const isUnder = form === 'always' || (status !== null && showsUnderMessage(e.surface))
 
   // `hover`: the buttons over the message's top-right corner while the pointer
   // is anywhere on the message. They can flash as messages scroll under a
-  // resting pointer; `glyph` avoids that by hovering a ♪ alone.
-  // `always`: play and restart stay at that corner on every message, with no
-  // pointer needed. Only those two (and stop, on the message being read), so
-  // little of a long first line is covered; the speed and the voice are in the
-  // player. They stay while the message is read too, beside the row under it
-  // where that is on, so their keys are their own. The phone lays nothing over a message, so there the buttons go
-  // under it.
-  const isPinned = form === 'always' && e.surface !== 'mobile'
+  // resting pointer; `glyph` avoids that by hovering an icon alone.
+  // `always`: a row under every message instead, with the same buttons, and
+  // on the message being read its progress too.
   const overlay =
     form === 'hover' && !isUnder ? (
       <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
         {controls}
       </Box>
-    ) : isPinned ? (
-      <Box position="absolute" top={0} right={0} columnGap={1} backgroundColor="black">
-        <Button key={`${id}-pin-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
-        <Button key={`${id}-pin-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
-        {isThis ? [<Button key={`${id}-pin-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
-      </Box>
     ) : null
+  // `glyph`: the player's own icon at the message's right, in colour so it is
+  // found at a glance; the buttons show while the pointer is on it.
   const gutter =
     form === 'glyph' ? (
-      <Box key={`ra-${id}-gutter`} width={2} flexShrink={0}>
-        <Text color={isThis ? 'cyan' : undefined} dimColor={!isThis}>
-          {' ♪'}
+      <Box key={`ra-${id}-gutter`} width={3} flexShrink={0}>
+        <Text color={isThis ? 'cyan' : 'magenta'} weight="bold">
+          {` ${icon('idle')} `}
         </Text>
         {isUnder
           ? []
           : [
-              <Box position="absolute" top={0} right={2} display="none" hover={{ display: 'flex' }} backgroundColor="black">
+              <Box position="absolute" top={0} right={3} display="none" hover={{ display: 'flex' }} backgroundColor="black">
                 {controls}
               </Box>,
             ]}
@@ -1930,19 +1926,25 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
     ) : null
 
   if (status !== null && isUnder) {
-    const width = Math.max(8, Math.min(24, (e.viewport?.columns ?? 80) - 60))
+    // The buttons keep their width; the bar takes what the column leaves, and
+    // goes where that is under four cells, so the row never wraps.
+    const voice = voiceName(await mainVoice($, s))
+    const taken = 13 + 6 * 6 + `${s.speed}×`.length + voice.length + 4
+    const width = Math.min(24, (e.viewport?.columns ?? 80) - taken - 2)
     const fraction = status.total ? (status.position ?? 0) / status.total : 0
     const progress = (
-      <Box columnGap={1}>
-        <Text color="cyan">
-          {icon(stateOf(status))} {clock(status.position)} {bar(fraction, width)} {clock(status.total)}
+      <Box columnGap={1} flexWrap="nowrap">
+        <Text color="cyan" wrap="truncate-end">
+          {icon(stateOf(status))} {clock(status.position)}
+          {width >= 4 ? ` ${bar(fraction, width)} ` : '/'}
+          {clock(status.total)}
         </Text>
         {controls}
       </Box>
     )
     return { below: progress, gutter, overlay }
   }
-  return { below: isRowAlways || (form === 'always' && !isPinned) ? controls : null, gutter, overlay }
+  return { below: form === 'always' ? controls : null, gutter, overlay }
 }
 
 function wrap($: $, e: MessageEvent, inner: RenderElement, { below, gutter, overlay }: MessageExtras): RenderElement {
@@ -2588,17 +2590,29 @@ const TABS = [
 ] as const
 
 /** The player's places as the pane names them, and what turning each on says. */
-const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under prompt', message: 'Under message' }
+const PLACE_NAMES: Record<Place, string> = { band: 'Above prompt', hint: 'Under prompt' }
 const PLACE_SAYS: Record<Place, string> = {
   band: 'a row above the prompt, always there',
   hint: 'at the end of the line under the prompt, always there',
-  message: 'a row of buttons under every message, with the progress on the one being read',
 }
 
-/** Turns one of the player's places on or off, the others as they are. */
+/**
+ * Turns one of the player's places on or off, the other as it is. A setting
+ * that still names `message` loses that word here, so the row under every
+ * message it stood for is kept as the message buttons' `always`.
+ */
 async function setPlace($: $, place: Place, isOn: boolean) {
   const next = PLACES.filter(p => (p === place ? isOn : shows(p)))
-  if ((await setOption($, 'player', next.join('+') || 'none')) && isOn) $.ui.toast(`Read-along player: ${PLACE_SAYS[place]}.`)
+  const isMoved = hadMessagePlace() && str('buttons', 'hover') !== 'off'
+  if (!(await setOption($, 'player', next.join('+') || 'none'))) return
+  if (isMoved) await setOption($, 'buttons', 'always')
+  if (isOn) $.ui.toast(`Read-along player: ${PLACE_SAYS[place]}.`)
+}
+
+/** Sets the message buttons' form; a `player` setting that still names `message` would keep them a row, so it loses the word. */
+async function setButtons($: $, form: string) {
+  if (hadMessagePlace() && !(await setOption($, 'player', places().join('+') || 'none'))) return
+  await setOption($, 'buttons', form)
 }
 
 /** Opens the settings, the theme read again first: it may have changed since the session started. */
@@ -2687,20 +2701,20 @@ async function lookTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): Promise<R
 }
 
 /**
- * The Player tab: each place the player can show, on or off on its own, and
- * the buttons a message carries. Saved at once.
+ * The Player tab: the player above the prompt and under it, each on or off
+ * on its own, and the buttons a message carries. Saved at once.
  */
 function playerTab($: $, e: RenderInput<'Pane'>, isHelp: boolean): RenderElement[] {
   const { Button } = $.ui.resolve(e)
   const { pick, row, help } = paneKit($, e, 16, isHelp)
-  const form = str('buttons', 'hover')
+  const form = buttons()
   return [
     ...PLACES.flatMap(place => [
       row(`place-${place}`, PLACE_NAMES[place], (['off', 'on'] as const).map(v => <Button key={`place-${place}-${v}`} label={v} variant={pick(shows(place) === (v === 'on'))} onPress={() => setPlace($, place, v === 'on')} />)),
       ...help(`place-${place}`, `${PLACE_SAYS[place][0]?.toUpperCase()}${PLACE_SAYS[place].slice(1)}.`),
     ]),
-    row('buttons', 'On each message', ['off', 'hover', 'glyph', 'always'].map(v => <Button key={`buttons-${v}`} label={v} variant={pick(form === v)} onPress={() => setOption($, 'buttons', v)} />)),
-    ...help('buttons', "A message's own buttons, at its top-right corner. hover: while the pointer is on the message. glyph: while the pointer is on the ♪ at its right. always: play and restart stay there."),
+    row('buttons', 'On each message', ['off', 'hover', 'glyph', 'always'].map(v => <Button key={`buttons-${v}`} label={v} variant={pick(form === v)} onPress={() => setButtons($, v)} />)),
+    ...help('buttons', "A message's own buttons. hover: over its corner while the pointer is on the message. glyph: while the pointer is on the icon at its right. always: a row under every message, with the progress on the one being read."),
     ...help('player', 'These are saved as you choose. With every place off, the commands and the keys still work: /read-along help.'),
   ]
 }
