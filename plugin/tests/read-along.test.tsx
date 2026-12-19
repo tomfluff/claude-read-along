@@ -108,8 +108,8 @@ test('buttons: always keeps play and restart at the corner of every message, and
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('"position":"absolute","top":0,"right":0,"columnGap":1')
   expect(drawn).not.toContain('"display":"none"') // there without a pointer
-  for (const key of ['m9-play', 'm9-restart']) expect(await ui.find({ key })).toBeDefined()
-  for (const key of ['m9-faster', 'm9-voice', 'm9-stop']) expect(await ui.find({ key })).toBeUndefined() // those are the player's
+  for (const key of ['m9-pin-play', 'm9-pin-restart']) expect(await ui.find({ key })).toBeDefined()
+  for (const key of ['m9-faster', 'm9-voice', 'm9-pin-stop']) expect(await ui.find({ key })).toBeUndefined() // those are the player's
 })
 
 test('without the player under the prompt, the footer is the engine\'s own', async ($, on) => {
@@ -1285,6 +1285,11 @@ test('with the player under the message, each button is drawn once', { options: 
   const drawn = await mountReading($, on, 'One. Two.', 'One.', 'dup')
   expect(drawn.split('"key":"dup-play"').length - 1).toBe(1)
   expect(drawn.split('"key":"dup-stop"').length - 1).toBe(1)
+})
+
+test('buttons: always stay at the corner of the message being read, beside the row under it', { options: { player: 'band+message', buttons: 'always' } }, async ($, on) => {
+  const drawn = await mountReading($, on, 'One. Two.', 'One.', 'pin')
+  for (const key of ['pin-pin-play', 'pin-pin-restart', 'pin-pin-stop', 'pin-play', 'pin-stop']) expect(drawn.split(`"key":"${key}"`).length - 1).toBe(1)
 })
 
 test('a code block under the list item being read stays one block', async () => {

@@ -1894,7 +1894,8 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
   // `always`: play and restart stay at that corner on every message, with no
   // pointer needed. Only those two (and stop, on the message being read), so
   // little of a long first line is covered; the speed and the voice are in the
-  // player. The phone lays nothing over a message, so there the buttons go
+  // player. They stay while the message is read too, beside the row under it
+  // where that is on, so their keys are their own. The phone lays nothing over a message, so there the buttons go
   // under it.
   const isPinned = form === 'always' && e.surface !== 'mobile'
   const overlay =
@@ -1902,11 +1903,11 @@ async function messageRow($: $, e: MessageEvent, text: string, key: string, labe
       <Box position="absolute" top={0} right={0} display="none" hover={{ display: 'flex' }} backgroundColor="black">
         {controls}
       </Box>
-    ) : isPinned && !isUnder ? (
+    ) : isPinned ? (
       <Box position="absolute" top={0} right={0} columnGap={1} backgroundColor="black">
-        <Button key={`${id}-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
-        <Button key={`${id}-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
-        {isThis ? [<Button key={`${id}-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
+        <Button key={`${id}-pin-play`} label={isPlaying ? btn('pause') : btn('play')} onPress={() => (isThis ? control($, 'toggle') : speak($, text, key, label, 'now'))} />
+        <Button key={`${id}-pin-restart`} label={btn('restart')} onPress={() => (isThis ? control($, 'restart') : speak($, text, key, label, 'now'))} />
+        {isThis ? [<Button key={`${id}-pin-stop`} label={btn('stop')} onPress={() => control($, 'stop')} />] : []}
       </Box>
     ) : null
   const gutter =
