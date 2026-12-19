@@ -213,6 +213,76 @@ let waitingNotice: Promise<unknown> | undefined
 const WAITING = `notice:waiting:${Math.random().toString(36).slice(2, 8)}`
 let waitingCount = 0
 let waitingKey = ''
+/** The permission prompt last drawn, and whether a notice has named it or it was answered. */
+let lastAsk: { id: string; tool: string; input: unknown; isUsed: boolean } | undefined
+/**
+ * The notice's wait for the prompt's drawing: `go` says it now (the
+ * drawing came, or the wait ran out); `drop` never says it (answered first).
+ */
+let askWait: { go: () => void; drop: () => void } | undefined
+/** How long a permission notice waits for the prompt to be drawn, to say what it asks. */
+const ASK_WAIT = 400
+/** The folder the session started in: its name when it has no other. */
+let sessionFolder = ''
+
+/**
+ * The session's name, as `claude agents` and the resume list show it: the
+ * one given with /rename, else the one Claude Code gave it, else the
+ * project's folder. The service is shared by every session, so a notice
+ * says whose it is. Claude Code writes the name into the transcript again
+ * as it goes, so its last stretch holds it; a new session's own name is
+ * near the start.
+ */
+export function nameIn(text: string): string {
+  const found: Record<string, string> = {}
+  for (const m of text.matchAll(/"type":"(custom-title|agent-name|ai-title)","(?:customTitle|agentName|aiTitle)":("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const name = JSON.parse(m[2] ?? '""') as unknown
+      if (typeof name === 'string' && name.trim()) found[m[1] ?? ''] = name.trim()
+    } catch {}
+  }
+  return found['custom-title'] ?? found['agent-name'] ?? found['ai-title'] ?? ''
+}
+
+async function sessionName($: $): Promise<string> {
+  try {
+    const path = (await $.session.info()).transcriptPath
+    if (path) {
+      const size = (await $.fs.stat(path)).size
+      const STRETCH = 1 << 20
+      const name = nameIn(await $.fs.read(path, { offset: Math.max(0, size - STRETCH), length: STRETCH })) || (size > STRETCH ? nameIn(await $.fs.read(path, { length: STRETCH })) : '')
+      if (name) return name
+    }
+  } catch {}
+  return sessionFolder.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+}
+
+/** What a permission prompt asks for, in a few words to hear: "run a command: Delete the build output". */
+export function askFor(tool: string, input: unknown): string {
+  const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
+  const file = text('file_path') || text('notebook_path') || text('path')
+  const fileName = file.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(tool)
+  const words = (name: string) => name.replace(/[_-]+/g, ' ').trim()
+  if (tool === 'Bash' || tool === 'PowerShell') return text('description') ? `run a command: ${text('description')}` : 'run a command'
+  if (tool === 'Edit' || tool === 'MultiEdit' || tool === 'NotebookEdit') return fileName ? `edit ${fileName}` : 'edit a file'
+  if (tool === 'Write') return fileName ? `write ${fileName}` : 'write a file'
+  if (tool === 'Read') return fileName ? `read ${fileName}` : 'read a file'
+  if (tool === 'WebFetch') {
+    const host = /^[a-z][\w+.-]*:\/\/([^/?#:]+)/i.exec(text('url'))?.[1]
+    return host ? `fetch a page from ${host}` : 'fetch a web page'
+  }
+  if (tool === 'WebSearch') return 'search the web'
+  if (mcp) return `use ${words(mcp[2] ?? '')} from ${words(mcp[1] ?? '')}`
+  return `use ${words(tool)}`
+}
+
+/** The permission notice: the session first, so the person knows which one, then what it asks. */
+export function waitingText(name: string, ask?: { tool: string; input: unknown }): string {
+  const who = name || 'Claude'
+  return ask ? `${who} needs your permission to ${askFor(ask.tool, ask.input)}.` : `${who} is waiting for your permission.`
+}
 
 let socketPath = ''
 let isEnsured = false
@@ -2265,6 +2335,7 @@ export const register: Register = (on, options) => {
   // ------------------------------------------------------------ events
 
   on('session.start', async ($, e, next) => {
+    sessionFolder = e.cwd ?? ''
     await $.command.register({
       name: 'read-along',
       description: 'Read-along: open its settings, or read | stop | pause | speed N | voice NAME | voices | auto … | words on|off | highlight STYLE [COLOUR] | save | reset | doctor | setup | restart | help',
@@ -2370,13 +2441,32 @@ export const register: Register = (on, options) => {
     const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
     if (isAsking && !wasAsking && (await settings($)).sayWaiting) {
       waitingKey = `${WAITING}:${++waitingCount}`
-      waitingNotice = speak($, 'Claude is waiting for your permission.', waitingKey, 'notice', 'queue')
+      // The prompt's drawing says what it asks; it may come just before or
+      // just after this, so the notice waits for it a moment.
+      let isDue = true
+      let go = () => {}
+      const drawn = new Promise<void>(resolve => (go = resolve))
+      const timer = lastAsk && !lastAsk.isUsed ? (go(), undefined) : $.clock.after(ASK_WAIT, () => go())
+      askWait?.drop()
+      askWait = { go, drop: () => ((isDue = false), timer?.cancel(), go()) }
+      waitingNotice = (async () => {
+        const [name] = await Promise.all([sessionName($), drawn])
+        timer?.cancel()
+        if (!isDue) return
+        const ask = lastAsk && !lastAsk.isUsed ? lastAsk : undefined
+        if (ask) ask.isUsed = true
+        return speak($, waitingText(name, ask), waitingKey, 'notice', 'queue')
+      })()
     }
-    // Answered: a notice still queued behind a read is no longer true, so it is withdrawn.
+    // Answered: the prompt is over, so no later notice names it; a notice
+    // still waiting, or queued behind a read, is no longer true and is withdrawn.
+    if (!isAsking && wasAsking && lastAsk) lastAsk.isUsed = true
     if (!isAsking && wasAsking && waitingNotice) {
       const said = waitingNotice
       const key = waitingKey
       waitingNotice = undefined
+      askWait?.drop()
+      askWait = undefined
       void said.then(() => call($, '/control', { action: 'drop', key })).then(status => show($, status), () => undefined)
     }
     wasAsking = isAsking
@@ -2385,6 +2475,15 @@ export const register: Register = (on, options) => {
 
   on('session.attach', async ($, e, next) => {
     attached.add(`${e.clientId} (${e.surface})`)
+    return next(e)
+  })
+
+  // A permission prompt's drawing says which tool it asks for: the notice names it.
+  on('ui.render', { component: 'Ask' }, async ($, e, next) => {
+    if (lastAsk?.id !== e.props.tool_use_id) {
+      lastAsk = { id: e.props.tool_use_id, tool: e.props.tool, input: e.props.input, isUsed: false }
+      askWait?.go()
+    }
     return next(e)
   })
 
@@ -2875,7 +2974,7 @@ function autoTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boo
     ...help('thinking', 'Read too, when replies are on all.'),
     row('mine', 'My messages', onOff('mine', s.autoReadMine, isOn => setSettings($, { autoReadMine: isOn }))),
     row('waiting', 'Permission asks', onOff('waiting', s.sayWaiting, isOn => setSettings($, { sayWaiting: isOn }))),
-    ...help('waiting', 'Says aloud when Claude waits for your permission.'),
+    ...help('waiting', 'When Claude waits for your permission, says which session asks and for what.'),
     row('words', 'Numbers as words', onOff('words', s.rewriteForSpeech, isOn => setSettings($, { rewriteForSpeech: isOn }))),
     ...help('words', 'Claude Haiku is asked how to say each message\'s numbers, versions and symbols before it is read. That uses a little of your Claude usage and adds a second or two. The speech is still made on this machine.'),
   ]

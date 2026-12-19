@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { COLOURS, distance, placesOf, factoryDefaults, isColour, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
+import { askFor, COLOURS, distance, nameIn, waitingText, placesOf, factoryDefaults, isColour, findSentence, findWord, fitColumns, formatVoices, gradientAt, highlightOf, knownChoices, inlineRuns, layoutTable, markSentence, messageKey, paintAt, parseColour, parseSayPairs, parseVoices, sentencePaint, splitAfter, STYLES, voiceLabel, voiceName, voiceRows, WORD_MARKS, wordPaint, wrapRuns } from '../hooks/register'
 
 const REPLY = { text: 'The tmux server survived the forced kill.', isFirstOfReply: true }
 
@@ -1345,34 +1345,9 @@ test('the mod runs the service from service/, and its command runs at once durin
   expect(registered.map(r => r.immediate)).toEqual([true]) // `/read-along stop` works while Claude is answering
 })
 
-for (const sayWaiting of [true, false]) {
-  test(`a permission prompt is said aloud once it opens, only with sayWaiting (${sayWaiting ? 'on' : 'off'})`, { options: { sayWaiting } }, async ($, on) => {
-    mock.clock(on)
-    mock.env(on, { USER: 'tester' })
-    const said: string[] = []
-    on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
-    on('http.fetch', async ($, e) => {
-      if (e.url.endsWith('/speak')) said.push((JSON.parse(String(e.init?.body)) as { text: string }).text)
-      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ state: 'idle', queue: 0 }) } }
-    })
-    on('session.start', async ($, e) => ({ cwd: e.cwd }))
-    on('session.state', async ($, e) => ({ status: e.status }))
-    on('command.register', async ($, e) => ({ value: { command: e.name } }))
-    on('ui.status', async () => ({ value: undefined }))
-    await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-    await $.session.state({ status: 'busy' })
-    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' }) // the same wait, told again
-    await $.session.state({ status: 'busy' })
-    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
-    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-    await new Promise<void>(r => setTimeout(r, 0)) // the reads are started, not awaited
-    expect(said).toEqual(sayWaiting ? ['Claude is waiting for your permission.', 'Claude is waiting for your permission.'] : [])
-  })
-}
-
-test('only a permission prompt is said; it queues, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
-  mock.clock(on)
+/** A session that says permission prompts aloud: what it sends the service, a clock, and a prompt to draw. */
+async function waitingSession($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) {
+  const clock = mock.clock(on)
   mock.env(on, { USER: 'tester' })
   const sent: [string, Record<string, unknown>][] = []
   on('process.run', async () => ({ value: { exitCode: 0, stdout: 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
@@ -1385,25 +1360,95 @@ test('only a permission prompt is said; it queues, and is withdrawn once the pro
   on('session.state', async ($, e) => ({ status: e.status }))
   on('command.register', async ($, e) => ({ value: { command: e.name } }))
   on('ui.status', async () => ({ value: undefined }))
-  const settle = () => new Promise<void>(r => setTimeout(r, 0))
-  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
-  await settle()
+  on('ui.render', () => ({ type: 'engine', ref: 0 }))
+  await $.session.start({ cwd: '/home/me/my-project', surface: 'terminal', isInteractive: true })
+  const said = () => sent.filter(([path]) => path === 'speak').map(([, body]) => body.text)
+  const ask = (id: string, tool: string, input: unknown) => $.ui.mount({ plugin: 'read-along', surface: 'terminal', component: 'Ask', props: { tool, input, tool_use_id: id }, requestId: `ask-${id}` })
+  return { clock, sent, said, ask, wait: () => clock.advance(500) }
+}
+
+for (const sayWaiting of [true, false]) {
+  test(`a permission prompt is said aloud once it opens, only with sayWaiting (${sayWaiting ? 'on' : 'off'})`, { options: { sayWaiting } }, async ($, on) => {
+    const { said, wait } = await waitingSession($, on)
+    await $.session.state({ status: 'busy' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' }) // the same wait, told again
+    await wait()
+    await $.session.state({ status: 'busy' })
+    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+    await wait()
+    // No prompt drawn (as in a session drawn elsewhere): the session is named, by its folder where it has no name.
+    expect(said()).toEqual(sayWaiting ? ['my-project is waiting for your permission.', 'my-project is waiting for your permission.'] : [])
+  })
+}
+
+test('the notice says which session asks, and for what, whether the prompt is drawn before or after it opens', { options: { sayWaiting: true } }, async ($, on) => {
+  const { said, ask, wait } = await waitingSession($, on)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await ask('t1', 'Bash', { command: 'rm -r dist', description: 'Delete the build output' }) // drawn a moment after
+  await wait()
   await $.session.state({ status: 'busy' })
-  await settle()
+  await ask('t2', 'Edit', { file_path: '/home/me/my-project/src/app.ts' }) // drawn just before
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await wait()
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' }) // no prompt drawn this time: the last one is not named again
+  await wait()
+  expect(said()).toEqual([
+    'my-project needs your permission to run a command: Delete the build output.',
+    'my-project needs your permission to edit app.ts.',
+    'my-project is waiting for your permission.',
+  ])
+})
+
+test('only a permission prompt is said; it queues, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
+  const { sent, wait } = await waitingSession($, on)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await wait()
+  await $.session.state({ status: 'busy' })
+  await wait()
   expect(sent).toEqual([]) // another kind of wait: nothing said, nothing to withdraw
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-  await settle()
-  expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'Claude is waiting for your permission.', 'queue']])
+  await wait()
+  expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'my-project is waiting for your permission.', 'queue']])
   const key = String(sent[0]?.[1].key)
   expect(key).toMatch(/^notice:waiting:\w+:1$/) // its own key: the service is shared by every session
   await $.session.state({ status: 'busy' })
-  await settle()
+  await wait()
   expect(sent.at(-1)).toEqual(['control', { action: 'drop', key }])
   // The next prompt's notice has another key, so withdrawing one never takes the other.
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-  await settle()
+  await wait()
   expect(String(sent.at(-1)?.[1].key)).toMatch(/^notice:waiting:\w+:2$/)
+})
+
+test('a prompt answered before its notice is said is never said', { options: { sayWaiting: true } }, async ($, on) => {
+  const { said, wait } = await waitingSession($, on)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await $.session.state({ status: 'busy' }) // answered inside the wait for its drawing
+  await wait()
+  expect(said()).toEqual([])
+})
+
+test('the session is named as /rename named it, else as Claude Code did', () => {
+  const row = (type: string, field: string, name: string) => JSON.stringify({ type, [field]: name, sessionId: 's' })
+  const ai = row('ai-title', 'aiTitle', 'Fix the "login" bug')
+  const custom = row('custom-title', 'customTitle', 'read-along updates')
+  const agent = row('agent-name', 'agentName', 'read-along updates')
+  expect(nameIn([ai, '{"type":"user","message":"x"}'].join('\n'))).toBe('Fix the "login" bug')
+  expect(nameIn([ai, custom, agent].join('\n'))).toBe('read-along updates')
+  expect(nameIn([custom, row('custom-title', 'customTitle', 'renamed')].join('\n'))).toBe('renamed') // the last rename
+  expect(nameIn('{"type":"user","message":"no name here"}')).toBe('')
+  expect(waitingText('', { tool: 'WebSearch', input: {} })).toBe('Claude needs your permission to search the web.')
+})
+
+test('what a permission prompt asks for, in a few words', () => {
+  expect(askFor('Bash', { command: 'ls' })).toBe('run a command')
+  expect(askFor('Write', { file_path: 'C:\\work\\notes.md' })).toBe('write notes.md')
+  expect(askFor('WebFetch', { url: 'https://example.com/a?b=1' })).toBe('fetch a page from example.com')
+  expect(askFor('mcp__claude_ai_Gmail__send_message', {})).toBe('use send message from claude ai Gmail')
+  expect(askFor('Agent', null)).toBe('use Agent')
 })
 
 test('with the buttons that stay, each button is drawn once on the message being read', { options: { buttons: 'always' } }, async ($, on) => {

@@ -77,7 +77,7 @@
     "sayWaiting": {
       "type": "boolean",
       "title": "Say when Claude waits for your permission",
-      "description": "Says \"Claude is waiting for your permission\" when a permission prompt opens, after anything being read. Off by default; leave it off if another mod already alerts you.",
+      "description": "When a permission prompt opens, says which session asks and for what (\"read-along updates needs your permission to run a command: Delete the build output\"), after anything being read. Off by default; leave it off if another mod already alerts you.",
       "default": false
     },
     "readCode": {

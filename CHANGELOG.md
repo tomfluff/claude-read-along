@@ -71,8 +71,12 @@
   (Claude Code passes no keys to mods while one of its own questions, menus
   or dialogs is open.)
 - Say when Claude waits for your permission, optional and off by default:
-  "Claude is waiting for your permission" is said when a permission prompt
-  opens, after anything being read. If you answer before its turn comes, it
+  when a permission prompt opens, read-along says which session asks and
+  for what, after anything being read: "read-along updates needs your
+  permission to run a command: Delete the build output". The session is
+  named as `claude agents` names it (your /rename, else Claude Code's own
+  name for it, else the project's folder), since every session shares the
+  one voice. If you answer before its turn comes, it
   is not said.
 - `/read-along stop`, `pause` and the rest run at once when typed while
   Claude is answering. What the command prints between turns stays out of
