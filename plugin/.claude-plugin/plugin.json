@@ -76,8 +76,8 @@
     },
     "sayWaiting": {
       "type": "boolean",
-      "title": "Say when Claude waits for your permission",
-      "description": "Says aloud when a permission prompt opens, after anything being read: by default which session asks and for what (\"read-along updates needs your permission to run a command: Delete the build output\"). Off by default; leave it off if another mod already alerts you.",
+      "title": "Say when Claude needs you",
+      "description": "Says aloud when a permission prompt or a question opens, cutting into anything being read, which then goes on: by default which session asks and for what (\"read-along updates needs your permission to run a command: Delete the build output\", \"read-along updates has a question for you\"). Off by default; leave it off if another mod already alerts you.",
       "default": false
     },
     "sayWaitingSession": {

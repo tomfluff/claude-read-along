@@ -456,6 +456,8 @@ class Job:
         self.duck = within(req.get("duck"), 0.0, 1.0, 1.0)  # other apps' level; 1 = off
         self.sentences = split_sentences(speakable(req.get("text") or "", bool(req.get("readCode"))))
         self.chime = bool(req.get("chime"))
+        self.is_notice = req.get("mode") == "notice"
+        self.resume: tuple[int, bool] | None = None  # (sentence, paused): a read a notice cut into
         # Written forms to say otherwise (numbers, symbols), from the mod's rewrite for speech.
         self.say = say_pairs(req.get("say"))
         self.durations: dict[int, float] = {}  # 1x seconds per sentence, once synthesized
@@ -681,7 +683,13 @@ class Player:
         self.state = "idle"
         self.last_active = time.time()
         if self.queue:
-            self._start_locked(self.queue.pop(0), 0)
+            job = self.queue.pop(0)
+            start, is_paused = job.resume or (0, False)
+            job.resume = None
+            if is_paused:  # it was paused when the notice came, and stays so
+                self.job, self.index, self.state, self.run_offsets = job, start, "paused", []
+            else:
+                self._start_locked(job, start)
 
     def _start_locked(self, job, start):
         self.run_token += 1
@@ -747,13 +755,24 @@ class Player:
             # One line per request, so a read that never happened can be traced:
             # a "now" read drops whatever was queued.
             log(f"speak {mode} {job.label or '-'} {job.key or '-'}: {len(job.sentences)} sentences;",
-                f"queued before: {len(self.queue)}{' (dropped)' if mode != 'queue' and self.queue else ''}")
-            if mode == "queue" and self.job:
+                f"queued before: {len(self.queue)}{' (dropped)' if mode not in ('queue', 'notice') and self.queue else ''}")
+            # Notices wait only behind other notices, at the queue's front:
+            # one cuts into a read, which goes on from its sentence after.
+            notices = sum(queued.is_notice for queued in self.queue)
+            if mode == "notice" and self.job and self.job.is_notice:
+                self.queue.insert(notices, job)
+            elif mode == "notice":
+                if self.job:
+                    self.job.resume = (self._position_locked()[0], self.state == "paused")
+                    self.queue.insert(0, self.job)
+                self._start_locked(job, 0)
+            elif mode == "queue" and self.job:
                 self.queue.append(job)
                 self.ahead.set()
+            elif self.job and self.job.is_notice:  # "now" during a notice: next after the notices
+                self.queue[notices:] = [job]
             else:
-                if mode != "queue":
-                    self.queue.clear()
+                self.queue.clear()  # no notice waits while a read is heard
                 self._start_locked(job, 0)
         return self.status()
 

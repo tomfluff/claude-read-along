@@ -208,8 +208,8 @@ async function checkBand($: $) {
   }
 }
 
-/** Whether the session was waiting on a permission prompt when last told (sayWaiting). */
-let wasAsking = false
+/** What the session was waiting on when last told, of the waits sayWaiting says: '' for none. */
+let wasWaiting = ''
 /** The notice said for the prompt that is open, while it may still be waiting its turn to be heard. */
 let waitingNotice: Promise<unknown> | undefined
 /** A key per notice: the service is shared by every session, and withdrawing one must not take another's. */
@@ -548,7 +548,7 @@ async function sayPairs($: $, text: string, key: string): Promise<[string, strin
   return pairs
 }
 
-async function speak($: $, text: string, key: string, label: string, mode: 'now' | 'queue', chime = false) {
+async function speak($: $, text: string, key: string, label: string, mode: 'now' | 'queue' | 'notice', chime = false) {
   if (!text.trim()) return
   const s = await settings($)
   // Read as written when Haiku fails or is slow: the words matter more than their form.
@@ -2443,35 +2443,16 @@ export const register: Register = (on, options) => {
     return {}
   })
 
-  // With sayWaiting on, a permission prompt is said aloud, once each time one
-  // opens, after anything being read. Off by default: another mod may alert
-  // for it already.
+  // With sayWaiting on, a permission prompt or a question is said aloud, once
+  // each time one opens, cutting into anything being read. Off by default:
+  // another mod may alert for it already.
   on('session.state', async ($, e, next) => {
-    const isAsking = e.status === 'waiting' && e.waitingFor === 'permission prompt'
+    const waitsFor = e.status === 'waiting' && (e.waitingFor === 'permission prompt' || e.waitingFor === 'input needed') ? e.waitingFor : ''
     const s = await settings($)
-    if (isAsking && !wasAsking && s.sayWaiting) {
-      waitingKey = `${WAITING}:${++waitingCount}`
-      // The prompt's drawing says what it asks; it may come just before or
-      // just after this, so the notice waits for it a moment.
-      let isDue = true
-      let go = () => {}
-      const drawn = new Promise<void>(resolve => (go = resolve))
-      const timer = lastAsk && !lastAsk.isUsed ? (go(), undefined) : $.clock.after(ASK_WAIT, () => go())
-      askWait?.drop()
-      askWait = { go, drop: () => ((isDue = false), timer?.cancel(), go()) }
-      waitingNotice = (async () => {
-        const [name] = await Promise.all([s.sayWaitingSession ? sessionName($) : '', drawn])
-        timer?.cancel()
-        if (!isDue) return
-        const ask = lastAsk && !lastAsk.isUsed ? lastAsk : undefined
-        if (ask) ask.isUsed = true
-        return speak($, waitingText(name, s.sayWaitingWhat ? ask : undefined), waitingKey, 'notice', 'queue', s.sayWaitingChime)
-      })()
-    }
     // Answered: the prompt is over, so no later notice names it; a notice
-    // still waiting, or queued behind a read, is no longer true and is withdrawn.
-    if (!isAsking && wasAsking && lastAsk) lastAsk.isUsed = true
-    if (!isAsking && wasAsking && waitingNotice) {
+    // still waiting, or queued behind another, is no longer true and is withdrawn.
+    if (wasWaiting === 'permission prompt' && waitsFor !== wasWaiting && lastAsk) lastAsk.isUsed = true
+    if (wasWaiting && waitsFor !== wasWaiting && waitingNotice) {
       const said = waitingNotice
       const key = waitingKey
       waitingNotice = undefined
@@ -2479,7 +2460,28 @@ export const register: Register = (on, options) => {
       askWait = undefined
       void said.then(() => call($, '/control', { action: 'drop', key })).then(status => show($, status), () => undefined)
     }
-    wasAsking = isAsking
+    if (waitsFor && waitsFor !== wasWaiting && s.sayWaiting) {
+      waitingKey = `${WAITING}:${++waitingCount}`
+      const isQuestion = waitsFor === 'input needed'
+      // A permission prompt's drawing says what it asks; it may come just
+      // before or just after this, so the notice waits for it a moment.
+      let isDue = true
+      let go = () => {}
+      const drawn = new Promise<void>(resolve => (go = resolve))
+      const timer = isQuestion || (lastAsk && !lastAsk.isUsed) ? (go(), undefined) : $.clock.after(ASK_WAIT, () => go())
+      askWait?.drop()
+      askWait = { go, drop: () => ((isDue = false), timer?.cancel(), go()) }
+      waitingNotice = (async () => {
+        const [name] = await Promise.all([s.sayWaitingSession ? sessionName($) : '', drawn])
+        timer?.cancel()
+        if (!isDue) return
+        const ask = !isQuestion && lastAsk && !lastAsk.isUsed ? lastAsk : undefined
+        if (ask) ask.isUsed = true
+        const text = isQuestion ? `${name || 'Claude'} has a question for you.` : waitingText(name, s.sayWaitingWhat ? ask : undefined)
+        return speak($, text, waitingKey, 'notice', 'notice', s.sayWaitingChime)
+      })()
+    }
+    wasWaiting = waitsFor
     return next(e)
   })
 
@@ -2984,8 +2986,8 @@ function autoTab($: $, e: RenderInput<'Pane'>, s: ReadAlongSettings, isHelp: boo
     row('thinking', 'Thinking updates', onOff('thinking', s.readThinking, isOn => setSettings($, { readThinking: isOn }))),
     ...help('thinking', 'Read too, when replies are on all.'),
     row('mine', 'My messages', onOff('mine', s.autoReadMine, isOn => setSettings($, { autoReadMine: isOn }))),
-    row('waiting', 'Permission asks', onOff('waiting', s.sayWaiting, isOn => setSettings($, { sayWaiting: isOn }))),
-    ...help('waiting', 'Says aloud when Claude waits for your permission, after anything being read.'),
+    row('waiting', 'Asks and questions', onOff('waiting', s.sayWaiting, isOn => setSettings($, { sayWaiting: isOn }))),
+    ...help('waiting', 'Says aloud when Claude waits for your permission or has a question, cutting into anything being read, which then goes on.'),
     ...(s.sayWaiting
       ? [
           row('waiting-session', '  Which session', onOff('waiting-session', s.sayWaitingSession, isOn => setSettings($, { sayWaitingSession: isOn }))),

@@ -473,6 +473,35 @@ class Making(unittest.TestCase):
         self.assertIs(p.job, now)  # what is being read goes on
         self.assertEqual(p.queue, [after])
 
+    def test_a_notice_cuts_in_and_the_read_goes_on_from_its_sentence(self):
+        p = self.player()
+        p._run = lambda *args: None  # no sound
+        read = speakd.Job({"text": "One. Two. Three.", "key": "a1"})
+        p.job, p.state, p.index = read, "loading", 1
+        p.speak({"text": "S1 has a question.", "key": "n1", "mode": "notice"})
+        p.speak({"text": "S2 has a question.", "key": "n2", "mode": "notice"})
+        self.assertEqual([p.job.key] + [q.key for q in p.queue], ["n1", "n2", "a1"])  # notices queue among themselves
+        p.speak({"text": "Read me.", "key": "a2", "mode": "now"})
+        self.assertEqual([q.key for q in p.queue], ["n2", "a2"])  # a "now" read waits for the notices, dropping none
+        p.control({"action": "skip"})
+        p.control({"action": "skip"})
+        self.assertEqual((p.job.key, p.index), ("a2", 0))
+        # The read interrupted carries on from its sentence, after the notice.
+        p.job, p.queue, p.state, p.index = read, [], "loading", 2
+        p.speak({"text": "S1 needs you.", "key": "n3", "mode": "notice"})
+        p.control({"action": "drop", "key": "n3"})  # answered
+        self.assertEqual((p.job, p.index, p.state), (read, 2, "loading"))
+
+    def test_a_paused_read_stays_paused_after_a_notice(self):
+        p = self.player()
+        p._run = lambda *args: None
+        read = speakd.Job({"text": "One. Two. Three.", "key": "a1"})
+        p.job, p.state, p.index = read, "paused", 1
+        p.speak({"text": "S1 needs you.", "key": "n1", "mode": "notice"})
+        self.assertEqual((p.job.key, p.state), ("n1", "loading"))  # heard now, not after the read
+        p.control({"action": "skip"})
+        self.assertEqual((p.job, p.index, p.state), (read, 1, "paused"))
+
     def test_a_read_withdrawn_while_it_is_being_made_is_not_said(self):
         p = self.player()
         p.job, p.state = speakd.Job({"text": "Claude is waiting.", "key": "notice:waiting:1"}), "loading"

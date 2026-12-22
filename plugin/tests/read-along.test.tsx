@@ -1415,7 +1415,7 @@ for (const sayWaiting of [true, false]) {
     await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' }) // the same wait, told again
     await wait()
     await $.session.state({ status: 'busy' })
-    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+    await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
     await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
     await wait()
     // No prompt drawn (as in a session drawn elsewhere): the session is named, by its folder where it has no name.
@@ -1466,16 +1466,16 @@ for (const chime of [true, false]) {
   })
 }
 
-test('only a permission prompt is said; it queues, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
+test('a permission prompt is said as a notice, and is withdrawn once the prompt is answered', { options: { sayWaiting: true } }, async ($, on) => {
   const { sent, wait } = await waitingSession($, on)
-  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
   await wait()
   await $.session.state({ status: 'busy' })
   await wait()
   expect(sent).toEqual([]) // another kind of wait: nothing said, nothing to withdraw
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await wait()
-  expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'my-project is waiting for your permission.', 'queue']])
+  expect(sent.map(([path, body]) => [path, body.text, body.mode])).toEqual([['speak', 'my-project is waiting for your permission.', 'notice']])
   const key = String(sent[0]?.[1].key)
   expect(key).toMatch(/^notice:waiting:\w+:1$/) // its own key: the service is shared by every session
   await $.session.state({ status: 'busy' })
@@ -1487,7 +1487,23 @@ test('only a permission prompt is said; it queues, and is withdrawn once the pro
   expect(String(sent.at(-1)?.[1].key)).toMatch(/^notice:waiting:\w+:2$/)
 })
 
-test('a prompt answered before its notice is said is never said', { options: { sayWaiting: true } }, async ($, on) => {
+test('a question is said too, with its own notice, withdrawn once answered', { options: { sayWaiting: true } }, async ($, on) => {
+  const { sent, ask, wait } = await waitingSession($, on)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await wait()
+  expect(sent.map(([path, body]) => [path, body.text, body.mode, body.chime])).toEqual([['speak', 'my-project has a question for you.', 'notice', true]])
+  const key = sent[0]?.[1].key
+  // A permission prompt straight after it is a new wait: the question's notice goes, the prompt's comes.
+  await ask('t1', 'Bash', { command: 'ls', description: 'List files' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await wait()
+  expect(sent.slice(1).map(([path, body]) => [path, body.key === key ? 'question' : body.text])).toEqual([
+    ['control', 'question'],
+    ['speak', 'my-project needs your permission to run a command: List files.'],
+  ])
+})
+
+test('a prompt answered before its notice is said is never said',{ options: { sayWaiting: true } }, async ($, on) => {
   const { said, wait } = await waitingSession($, on)
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await $.session.state({ status: 'busy' }) // answered inside the wait for its drawing

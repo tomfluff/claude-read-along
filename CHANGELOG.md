@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- The notice when Claude needs you now also says when Claude has a question
+  for you ("read-along updates has a question for you"), not only a
+  permission prompt. A plan to approve was already said, as a permission
+  prompt.
+- The notice is heard at once: it cuts into a read, which then goes on from
+  the sentence it was on (a paused read stays paused). Before, it waited
+  for the read to end, and behind a paused read until that was resumed and
+  finished. Notices from several sessions are still said one after another,
+  and starting a read no longer drops a notice waiting its turn.
+
 ## 0.10.0 (2026-12-19)
 
 - Needs Claude Code 2.1.339 or later (it was 2.1.287): read-along now uses
